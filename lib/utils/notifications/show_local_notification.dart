@@ -6,6 +6,7 @@
 import 'package:fluffychat/config/setting_keys.dart';
 import 'package:fluffychat/l10n/l10n.dart';
 import 'package:fluffychat/utils/client_download_content_extension.dart';
+import 'package:fluffychat/utils/matrix_live_kit_calls/matrix_live_kit_call.dart';
 import 'package:fluffychat/utils/matrix_sdk_extensions/matrix_locals.dart';
 import 'package:fluffychat/utils/notifications/notification_background_handler.dart';
 import 'package:fluffychat/utils/notifications/push_helper.dart';
@@ -33,13 +34,21 @@ Future<void> showLocalNotification(
     final dialogContext =
         FluffyChatApp.router.routerDelegate.navigatorKey.currentContext ??
         context;
-    showDialog<bool>(
+    showDialog<IncomingCallAnswer>(
       context: dialogContext,
+      barrierDismissible: false,
       builder: (_) => IncomingCallDialog(event: event),
-    ).then((joinCall) {
-      if (joinCall != true) return;
+    ).then((answer) {
+      if (answer == null || answer == IncomingCallAnswer.decline) return;
       if (!dialogContext.mounted) return;
       setActiveClient(event.room.client);
+      if (answer == IncomingCallAnswer.message) {
+        FluffyChatApp.router.go('/rooms/${event.room.id}');
+        return;
+      }
+      requestedMatrixRtcCallIntent = answer == IncomingCallAnswer.voice
+          ? MatrixRtcCallIntent.voice
+          : MatrixRtcCallIntent.video;
       FluffyChatApp.router.go('/rooms/${event.room.id}?action=call');
     });
   }

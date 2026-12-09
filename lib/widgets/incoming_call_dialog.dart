@@ -2,17 +2,21 @@
 // SPDX-FileCopyrightText: 2019-Present Contributors to FluffyChat
 //
 // SPDX-License-Identifier: AGPL-3.0-or-later
+//
+// АлХиТех: окно входящего звонка в веб-версии и программе для ПК —
+// в стиле макета «Входящий звонок» (экраны 1 и 2).
 
 import 'dart:async';
 
-import 'package:fluffychat/l10n/l10n.dart';
 import 'package:fluffychat/utils/matrix_live_kit_calls/matrix_live_kit_call.dart';
 import 'package:fluffychat/widgets/avatar.dart';
 import 'package:fluffychat/widgets/pulsating_widget.dart';
-import 'package:go_router/go_router.dart';
 import 'package:just_audio/just_audio.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:matrix/matrix.dart';
+
+/// Что выбрал человек в окне входящего звонка.
+enum IncomingCallAnswer { decline, message, voice, video }
 
 class IncomingCallDialog extends StatefulWidget {
   final Event event;
@@ -55,9 +59,13 @@ class _IncomingCallDialogState extends State<IncomingCallDialog> {
   }
 
   Future<void> _initAudioPlayer() async {
-    await _player.setAsset('assets/sounds/call_ring.mp3');
-    await _player.setLoopMode(.one);
-    await _player.play();
+    try {
+      await _player.setAsset('assets/sounds/call_ring.mp3');
+      await _player.setLoopMode(.one);
+      await _player.play();
+    } catch (e) {
+      Logs().w('Unable to play ringtone', e);
+    }
   }
 
   @override
@@ -68,50 +76,176 @@ class _IncomingCallDialogState extends State<IncomingCallDialog> {
     super.dispose();
   }
 
+  void _answer(IncomingCallAnswer answer) => Navigator.of(context).pop(answer);
+
   @override
   Widget build(BuildContext context) {
     final displayname = widget.event.room.getLocalizedDisplayname();
     final avatar = widget.event.room.avatar;
-    final theme = Theme.of(context);
-    return AlertDialog(
-      title: Center(child: Text(L10n.of(context).incomingCall)),
-      content: Column(
-        mainAxisSize: .min,
-        spacing: 8,
-        children: [
-          PulsatingWidget(
-            spreadRadius: 10.0,
-            color: theme.colorScheme.primary,
-            child: Avatar(mxContent: avatar, name: displayname),
+    final isVideo = widget.event.content.tryGet<String>('m.call.intent') !=
+        MatrixRtcCallIntent.voice.name;
+    const background = Color(0xFF10301C);
+    const chip = Color(0xFF1D4A2D);
+    const soft = Color(0xFFCFE6D3);
+
+    return Dialog(
+      backgroundColor: background,
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(28)),
+      child: ConstrainedBox(
+        constraints: const BoxConstraints(maxWidth: 380),
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(24, 28, 24, 24),
+          child: Column(
+            mainAxisSize: .min,
+            children: [
+              Container(
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 14,
+                  vertical: 6,
+                ),
+                decoration: BoxDecoration(
+                  color: chip,
+                  borderRadius: BorderRadius.circular(16),
+                ),
+                child: Row(
+                  mainAxisSize: .min,
+                  spacing: 8,
+                  children: [
+                    Icon(
+                      isVideo ? Icons.videocam_outlined : Icons.call_outlined,
+                      size: 16,
+                      color: const Color(0xFF8FE3A0),
+                    ),
+                    Text(
+                      isVideo
+                          ? 'АлХиТех Чат · видеозвонок'
+                          : 'АлХиТех Чат · аудиозвонок',
+                      style: const TextStyle(fontSize: 13, color: soft),
+                    ),
+                  ],
+                ),
+              ),
+              const SizedBox(height: 32),
+              PulsatingWidget(
+                spreadRadius: 14.0,
+                color: const Color(0xFF3F8A57),
+                child: Avatar(mxContent: avatar, name: displayname, size: 112),
+              ),
+              const SizedBox(height: 24),
+              Text(
+                displayname,
+                textAlign: .center,
+                style: const TextStyle(
+                  fontSize: 26,
+                  fontWeight: FontWeight.w500,
+                  color: Colors.white,
+                ),
+              ),
+              const SizedBox(height: 6),
+              Text(
+                isVideo ? 'Хочет видеозвонок…' : 'Звонит вам…',
+                style: const TextStyle(fontSize: 15, color: soft),
+              ),
+              const SizedBox(height: 40),
+              Row(
+                mainAxisAlignment: .spaceBetween,
+                crossAxisAlignment: .start,
+                children: [
+                  _RoundAction(
+                    label: 'Отклонить',
+                    icon: Icons.call_end,
+                    color: const Color(0xFFD93A32),
+                    onPressed: () => _answer(IncomingCallAnswer.decline),
+                  ),
+                  if (isVideo)
+                    _RoundAction(
+                      label: 'Без видео',
+                      icon: Icons.call,
+                      color: const Color(0xFF3E5247),
+                      onPressed: () => _answer(IncomingCallAnswer.voice),
+                    )
+                  else
+                    _RoundAction(
+                      label: 'Сообщение',
+                      icon: Icons.chat_bubble_outline,
+                      color: chip,
+                      small: true,
+                      onPressed: () => _answer(IncomingCallAnswer.message),
+                    ),
+                  _RoundAction(
+                    label: isVideo ? 'С видео' : 'Принять',
+                    icon: isVideo ? Icons.videocam : Icons.call,
+                    color: const Color(0xFF2FA352),
+                    onPressed: () => _answer(
+                      isVideo
+                          ? IncomingCallAnswer.video
+                          : IncomingCallAnswer.voice,
+                    ),
+                  ),
+                ],
+              ),
+            ],
           ),
-          Text(displayname, textAlign: .center),
+        ),
+      ),
+    );
+  }
+}
+
+class _RoundAction extends StatelessWidget {
+  final String label;
+  final IconData icon;
+  final Color color;
+  final bool small;
+  final VoidCallback onPressed;
+
+  const _RoundAction({
+    required this.label,
+    required this.icon,
+    required this.color,
+    required this.onPressed,
+    this.small = false,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final size = small ? 56.0 : 72.0;
+    return SizedBox(
+      width: 96,
+      child: Column(
+        mainAxisSize: .min,
+        spacing: 10,
+        children: [
+          SizedBox(
+            height: 72,
+            child: Center(
+              child: Material(
+                color: color,
+                shape: const CircleBorder(),
+                child: InkWell(
+                  customBorder: const CircleBorder(),
+                  onTap: onPressed,
+                  child: SizedBox(
+                    width: size,
+                    height: size,
+                    child: Icon(
+                      icon,
+                      color: Colors.white,
+                      size: small ? 24 : 30,
+                      semanticLabel: label,
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          ),
+          Text(
+            label,
+            textAlign: .center,
+            style: const TextStyle(fontSize: 14, color: Color(0xFFE4F2E6)),
+          ),
         ],
       ),
-      actionsAlignment: .spaceEvenly,
-      actions: [
-        IconButton(
-          style: IconButton.styleFrom(
-            fixedSize: Size.fromRadius(24),
-            elevation: theme.appBarTheme.elevation ?? 4,
-            shadowColor: theme.appBarTheme.shadowColor,
-            backgroundColor: Colors.red.shade700,
-            foregroundColor: Colors.white,
-          ),
-          icon: Icon(Icons.call_end_outlined),
-          onPressed: () => context.pop(false),
-        ),
-        IconButton(
-          style: IconButton.styleFrom(
-            fixedSize: Size.fromRadius(24),
-            elevation: theme.appBarTheme.elevation ?? 4,
-            shadowColor: theme.appBarTheme.shadowColor,
-            backgroundColor: Colors.green.shade700,
-            foregroundColor: Colors.white,
-          ),
-          icon: Icon(Icons.call_outlined),
-          onPressed: () => context.pop(true),
-        ),
-      ],
     );
   }
 }

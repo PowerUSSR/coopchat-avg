@@ -6,11 +6,58 @@ import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.embedding.engine.dart.DartExecutor.DartEntrypoint
 
 import android.content.Context
+import android.content.Intent
+import android.net.Uri
+import android.os.Build
+import android.os.Bundle
+import android.os.PowerManager
+import android.provider.Settings
+import io.flutter.plugin.common.MethodChannel
 
 class MainActivity : FlutterFragmentActivity() {
 
     override fun attachBaseContext(base: Context) {
         super.attachBaseContext(base)
+    }
+
+    // АлХиТех: системные настройки для звонков (экран блокировки, батарея, уведомления).
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        val eng = provideEngine(applicationContext)
+        MethodChannel(eng.dartExecutor.binaryMessenger, "ru.alchetech/system")
+            .setMethodCallHandler { call, result ->
+                try {
+                    when (call.method) {
+                        "setShowWhenLocked" -> {
+                            val on = call.arguments as? Boolean ?: false
+                            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
+                                setShowWhenLocked(on)
+                                setTurnScreenOn(on)
+                            }
+                            result.success(null)
+                        }
+                        "isIgnoringBatteryOptimizations" -> {
+                            val pm = getSystemService(Context.POWER_SERVICE) as PowerManager
+                            result.success(pm.isIgnoringBatteryOptimizations(packageName))
+                        }
+                        "requestIgnoreBatteryOptimizations" -> {
+                            val intent = Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS)
+                            intent.data = Uri.parse("package:$packageName")
+                            startActivity(intent)
+                            result.success(null)
+                        }
+                        "openNotificationSettings" -> {
+                            val intent = Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS)
+                            intent.putExtra(Settings.EXTRA_APP_PACKAGE, packageName)
+                            startActivity(intent)
+                            result.success(null)
+                        }
+                        else -> result.notImplemented()
+                    }
+                } catch (e: Exception) {
+                    result.error("ALCHETECH", e.message, null)
+                }
+            }
     }
 
 

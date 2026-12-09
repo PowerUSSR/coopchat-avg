@@ -38,8 +38,8 @@ Future<CallKitParams> buildFluffyChatCallKitParams(
     nameCaller: room.getLocalizedDisplayname(),
     avatar: avatarUrl?.toString(),
     handle: switch (intent) {
-      MatrixRtcCallIntent.voice => l10n.voiceCall,
-      MatrixRtcCallIntent.video => l10n.videoCall,
+      MatrixRtcCallIntent.voice => 'Аудиозвонок · АлХиТех Чат',
+      MatrixRtcCallIntent.video => 'Видеозвонок · АлХиТех Чат',
     },
     type: intent.callKitType,
     duration: timeout.inMilliseconds,
@@ -59,8 +59,15 @@ Future<CallKitParams> buildFluffyChatCallKitParams(
       callbackText: l10n.hangUp,
     ),
     android: AndroidParams(
-      textAccept: l10n.accept,
-      textDecline: l10n.decline,
+      // АлХиТех: полноэкранный звонок в фирменных цветах (макет «Входящий звонок»).
+      isShowFullLockedScreen: true,
+      isImportant: true,
+      isShowLogo: false,
+      backgroundColor: '#10301C',
+      textColor: '#FFFFFF',
+      actionColor: '#1F7A38',
+      textAccept: 'Принять',
+      textDecline: 'Отклонить',
       ringtonePath: 'system_ringtone_default',
       incomingCallNotificationChannelName: l10n.incomingCall,
       missedCallNotificationChannelName: l10n.missedCall,

@@ -218,6 +218,15 @@ class SettingsView extends StatelessWidget {
                   ? theme.colorScheme.surfaceContainerHigh
                   : null,
             ),
+            if (PlatformInfos.isAndroid)
+              ListTile(
+                leading: const Icon(Icons.phone_in_talk_outlined),
+                title: const Text('Звонки'),
+                onTap: () => context.go('/rooms/settings/calls'),
+                tileColor: activeRoute.startsWith('/rooms/settings/calls')
+                    ? theme.colorScheme.surfaceContainerHigh
+                    : null,
+              ),
             ListTile(
               leading: const Icon(Icons.shield_outlined),
               title: Text(L10n.of(context).security),

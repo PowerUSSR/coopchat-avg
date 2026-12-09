@@ -9,6 +9,7 @@ import 'dart:math';
 
 import 'package:collection/collection.dart';
 import 'package:fluffychat/l10n/l10n.dart';
+import 'package:fluffychat/utils/android_system.dart';
 import 'package:fluffychat/utils/error_reporter.dart';
 import 'package:fluffychat/utils/matrix_live_kit_calls/call_keys_event_content.dart';
 import 'package:fluffychat/utils/matrix_live_kit_calls/matrix_live_kit_call.dart';
@@ -254,6 +255,10 @@ class CallViewModel extends ValueNotifier<CallViewModelState> {
     liveKitRoom.addListener(notifyListeners);
 
     if (room.isDirectChat && room.hasActiveMatrixRtcCall) {
+      // АлХиТех: «Без видео» в окне входящего видеозвонка.
+      _answerVoiceOnly =
+          requestedMatrixRtcCallIntent == MatrixRtcCallIntent.voice;
+      requestedMatrixRtcCallIntent = null;
       await connect();
     } else {
       value.localVideoTrack = await _tryCreateCameraTrack();
@@ -337,6 +342,8 @@ class CallViewModel extends ValueNotifier<CallViewModelState> {
     }
   }
 
+  bool _answerVoiceOnly = false;
+
   Future<void> connect() async {
     try {
       value.isLoading = true;
@@ -369,6 +376,7 @@ class CallViewModel extends ValueNotifier<CallViewModelState> {
       await _createKeyAndShare();
 
       final startWithVideo =
+          !_answerVoiceOnly &&
           !(value.localVideoTrack?.muted ?? intent == .voice);
       final startWithAudio = value.startWithAudio;
       await value.localVideoTrack?.stop();
@@ -693,6 +701,9 @@ class CallViewModel extends ValueNotifier<CallViewModelState> {
 /// АлХиТех: в браузере блокировка экрана может быть запрещена
 /// или не поддерживаться (Firefox). Это не должно ломать звонок и запись.
 Future<void> _safeWakelock(bool enable) async {
+  // АлХиТех: во время звонка окно видно поверх экрана блокировки,
+  // как в WhatsApp; после звонка — снова только после разблокировки.
+  await AndroidSystem.setShowWhenLocked(enable);
   try {
     if (enable) {
       await WakelockPlus.enable();

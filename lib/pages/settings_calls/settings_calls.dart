@@ -1,0 +1,309 @@
+// АлХиТех: «Настройки → Звонки». Помогает включить разрешения, без которых
+// входящий звонок не будит заблокированный телефон (макет «Входящий звонок», экран 5).
+
+import 'package:fluffychat/config/setting_keys.dart';
+import 'package:fluffychat/utils/android_system.dart';
+import 'package:fluffychat/utils/platform_infos.dart';
+import 'package:flutter_callkit_incoming/entities/entities.dart';
+import 'package:flutter_callkit_incoming/flutter_callkit_incoming.dart';
+import 'package:flutter_local_notifications/flutter_local_notifications.dart';
+import 'package:material_ui/material_ui.dart';
+import 'package:matrix/matrix.dart';
+import 'package:uuid/uuid.dart';
+
+class SettingsCalls extends StatefulWidget {
+  const SettingsCalls({super.key});
+
+  @override
+  State<SettingsCalls> createState() => _SettingsCallsState();
+}
+
+class _SettingsCallsState extends State<SettingsCalls>
+    with WidgetsBindingObserver {
+  bool? _fullScreen;
+  bool? _notifications;
+  bool? _battery;
+  bool _testScheduled = false;
+
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addObserver(this);
+    _refresh();
+  }
+
+  @override
+  void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    super.dispose();
+  }
+
+  // Человек вернулся из системных настроек — проверяем заново.
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed) _refresh();
+  }
+
+  Future<void> _refresh() async {
+    if (!PlatformInfos.isAndroid) return;
+    final results = await Future.wait([
+      CallSetupStatus.fullScreen(),
+      CallSetupStatus.notifications(),
+      AndroidSystem.isIgnoringBatteryOptimizations(),
+    ]);
+    if (!mounted) return;
+    setState(() {
+      _fullScreen = results[0];
+      _notifications = results[1];
+      _battery = results[2];
+    });
+  }
+
+  Future<void> _testCall() async {
+    setState(() => _testScheduled = true);
+    ScaffoldMessenger.of(context).showSnackBar(
+      const SnackBar(
+        content: Text(
+          'Через 10 секунд придёт тестовый звонок. Заблокируйте телефон.',
+        ),
+      ),
+    );
+    await Future.delayed(const Duration(seconds: 10));
+    await FlutterCallkitIncoming.showCallkitIncoming(
+      CallKitParams(
+        id: const Uuid().v4(),
+        nameCaller: 'Тестовый звонок',
+        appName: AppSettings.applicationName.value,
+        handle: 'Аудиозвонок · АлХиТех Чат',
+        type: 0,
+        duration: 30000,
+        extra: {'alchetechTest': true},
+        missedCallNotification: const NotificationParams(
+          showNotification: false,
+        ),
+        android: const AndroidParams(
+          isShowFullLockedScreen: true,
+          isImportant: true,
+          isShowLogo: false,
+          backgroundColor: '#10301C',
+          textColor: '#FFFFFF',
+          actionColor: '#1F7A38',
+          textAccept: 'Принять',
+          textDecline: 'Отклонить',
+          ringtonePath: 'system_ringtone_default',
+          incomingCallNotificationChannelName: 'Входящий звонок',
+          missedCallNotificationChannelName: 'Пропущенный звонок',
+        ),
+      ),
+    );
+    if (mounted) setState(() => _testScheduled = false);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    return Scaffold(
+      appBar: AppBar(title: const Text('Звонки')),
+      body: !PlatformInfos.isAndroid
+          ? const Center(
+              child: Padding(
+                padding: EdgeInsets.all(24),
+                child: Text(
+                  'Эти настройки нужны только на Android.',
+                  textAlign: TextAlign.center,
+                ),
+              ),
+            )
+          : ListView(
+              padding: const EdgeInsets.all(16),
+              children: [
+                Container(
+                  padding: const EdgeInsets.all(16),
+                  decoration: BoxDecoration(
+                    color: theme.colorScheme.primaryContainer,
+                    borderRadius: BorderRadius.circular(18),
+                  ),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        'Чтобы звонок будил телефон',
+                        style: theme.textTheme.titleMedium,
+                      ),
+                      const SizedBox(height: 6),
+                      const Text(
+                        'Включите три разрешения. Это нужно один раз — дальше '
+                        'звонки будут показываться на весь экран, даже на '
+                        'заблокированном телефоне.',
+                      ),
+                    ],
+                  ),
+                ),
+                const SizedBox(height: 12),
+                _PermissionTile(
+                  ok: _fullScreen,
+                  title: 'Звонок на весь экран',
+                  text: 'Показывать входящий звонок поверх экрана блокировки',
+                  onEnable: FlutterCallkitIncoming.requestFullIntentPermission,
+                ),
+                _PermissionTile(
+                  ok: _notifications,
+                  title: 'Уведомления о звонках',
+                  text: 'Всплывающие, со звуком',
+                  onEnable: AndroidSystem.openNotificationSettings,
+                ),
+                _PermissionTile(
+                  ok: _battery,
+                  title: 'Работа в фоне',
+                  text: 'Без ограничений батареи, чтобы Android не «усыплял» чат',
+                  onEnable: AndroidSystem.requestIgnoreBatteryOptimizations,
+                ),
+                const SizedBox(height: 4),
+                Container(
+                  padding: const EdgeInsets.all(14),
+                  decoration: BoxDecoration(
+                    color: const Color(0xFFFFF4DE),
+                    border: Border.all(color: const Color(0xFFF0D9A8)),
+                    borderRadius: BorderRadius.circular(18),
+                  ),
+                  child: const Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        'Samsung',
+                        style: TextStyle(
+                          fontWeight: FontWeight.w500,
+                          color: Color(0xFF5C3B00),
+                        ),
+                      ),
+                      SizedBox(height: 4),
+                      Text(
+                        'Настройки → Уведомления → Стиль всплывающих '
+                        'уведомлений → «Подробно». Иначе плашка сверху может '
+                        'не показываться.',
+                        style: TextStyle(color: Color(0xFF5C3B00)),
+                      ),
+                    ],
+                  ),
+                ),
+                const SizedBox(height: 24),
+                FilledButton(
+                  onPressed: _testScheduled ? null : _testCall,
+                  style: FilledButton.styleFrom(
+                    minimumSize: const Size.fromHeight(52),
+                  ),
+                  child: const Text('Проверить: тестовый звонок через 10 секунд'),
+                ),
+                const SizedBox(height: 8),
+                Text(
+                  'Нажмите, заблокируйте телефон и подождите — экран должен '
+                  'включиться сам.',
+                  textAlign: TextAlign.center,
+                  style: theme.textTheme.bodySmall,
+                ),
+              ],
+            ),
+    );
+  }
+}
+
+class _PermissionTile extends StatelessWidget {
+  final bool? ok;
+  final String title;
+  final String text;
+  final Future<void> Function() onEnable;
+
+  const _PermissionTile({
+    required this.ok,
+    required this.title,
+    required this.text,
+    required this.onEnable,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final ok = this.ok;
+    return Card(
+      margin: const EdgeInsets.only(bottom: 12),
+      child: Padding(
+        padding: const EdgeInsets.all(14),
+        child: Row(
+          children: [
+            CircleAvatar(
+              radius: 16,
+              backgroundColor: ok == null
+                  ? Colors.grey
+                  : ok
+                  ? const Color(0xFF1F7A38)
+                  : const Color(0xFFC0392B),
+              foregroundColor: Colors.white,
+              child: Icon(
+                ok == true ? Icons.check : Icons.priority_high,
+                size: 18,
+              ),
+            ),
+            const SizedBox(width: 12),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    title,
+                    style: const TextStyle(fontWeight: FontWeight.w500),
+                  ),
+                  Text(
+                    ok == true ? '$text — включено' : text,
+                    style: Theme.of(context).textTheme.bodySmall,
+                  ),
+                ],
+              ),
+            ),
+            if (ok == false) ...[
+              const SizedBox(width: 8),
+              FilledButton(
+                onPressed: () => onEnable(),
+                child: const Text('Включить'),
+              ),
+            ],
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+/// Проверки разрешений для звонков — нужны и странице, и подсказке при запуске.
+abstract class CallSetupStatus {
+  static Future<bool> fullScreen() async {
+    try {
+      return await FlutterCallkitIncoming.canUseFullScreenIntent();
+    } catch (e) {
+      Logs().w('canUseFullScreenIntent failed', e);
+      return true;
+    }
+  }
+
+  static Future<bool> notifications() async {
+    try {
+      return await FlutterLocalNotificationsPlugin()
+              .resolvePlatformSpecificImplementation<
+                AndroidFlutterLocalNotificationsPlugin
+              >()
+              ?.areNotificationsEnabled() ??
+          true;
+    } catch (e) {
+      Logs().w('areNotificationsEnabled failed', e);
+      return true;
+    }
+  }
+
+  static Future<bool> allOk() async {
+    if (!PlatformInfos.isAndroid) return true;
+    final r = await Future.wait([
+      fullScreen(),
+      notifications(),
+      AndroidSystem.isIgnoringBatteryOptimizations(),
+    ]);
+    return r.every((ok) => ok);
+  }
+}

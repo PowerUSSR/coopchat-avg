@@ -12,11 +12,13 @@ import 'package:cross_file/cross_file.dart';
 import 'package:fluffychat/config/app_config.dart';
 import 'package:fluffychat/config/themes.dart';
 import 'package:fluffychat/l10n/l10n.dart';
+import 'package:fluffychat/pages/settings_calls/settings_calls.dart';
 import 'package:fluffychat/pages/chat_list/chat_list_view.dart';
 import 'package:fluffychat/utils/friendship.dart';
 import 'package:fluffychat/utils/error_reporter.dart';
 import 'package:fluffychat/utils/localized_exception_extension.dart';
 import 'package:fluffychat/utils/matrix_sdk_extensions/matrix_locals.dart';
+import 'package:fluffychat/utils/android_system.dart';
 import 'package:fluffychat/utils/app_update_checker.dart';
 import 'package:fluffychat/utils/platform_infos.dart';
 import 'package:fluffychat/utils/show_scaffold_dialog.dart';
@@ -391,6 +393,14 @@ class ChatListController extends State<ChatList>
   }
 
   void _joinCallWith(CallKitParams params) {
+    // АлХиТех: тестовый звонок из «Настройки → Звонки».
+    if (params.extra?['alchetechTest'] == true) {
+      FlutterCallkitIncoming.endCall(params.id);
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Тестовый звонок пришёл — всё работает.')),
+      );
+      return;
+    }
     final roomId = params.extra?.tryGet<String>('roomId');
     final clientName = params.extra?.tryGet<String>('clientName');
     if (roomId != null) {
@@ -399,6 +409,66 @@ class ChatListController extends State<ChatList>
   }
 
   StreamSubscription? _onRoomTagUpdate;
+
+  // АлХиТех: при первом запуске сами просим нужные разрешения системными
+  // окнами «Разрешить?» — человеку не нужно искать их в настройках.
+  static const _callSetupPromptedKey = 'ru.alchetech.call_setup_prompted_v2';
+
+  Future<void> _maybeAskCallSetup() async {
+    if (!PlatformInfos.isAndroid) return;
+    final store = Matrix.of(context).store;
+    if (store.getBool(_callSetupPromptedKey) == true) return;
+    await store.setBool(_callSetupPromptedKey, true);
+
+    // 1. Уведомления (Android 13+): системное окно «Разрешить уведомления?».
+    if (!await CallSetupStatus.notifications()) {
+      try {
+        await FlutterCallkitIncoming.requestNotificationPermission({
+          'title': 'Уведомления',
+          'rationaleMessagePermission':
+              'Без уведомлений вы не узнаете о сообщениях и звонках.',
+          'postNotificationMessageRequired':
+              'Разрешите уведомления в настройках, чтобы получать звонки.',
+        });
+      } catch (e, s) {
+        Logs().w('Unable to request notification permission', e, s);
+      }
+    }
+    if (!mounted) return;
+
+    // 2. Звонок на весь экран. Для приложений не из Google Play Android
+    // обычно разрешает это сам; если нет — откроем нужный переключатель.
+    if (!await CallSetupStatus.fullScreen()) {
+      if (!mounted) return;
+      final go = await showDialog<bool>(
+        context: context,
+        builder: (context) => AlertDialog(
+          icon: const Icon(Icons.phone_in_talk_outlined),
+          title: const Text('Звонки на весь экран'),
+          content: const Text(
+            'Чтобы входящий звонок будил телефон, включите на следующем '
+            'экране переключатель для «АлХиТех Чат» и вернитесь назад.',
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.of(context).pop(false),
+              child: const Text('Позже'),
+            ),
+            FilledButton(
+              onPressed: () => Navigator.of(context).pop(true),
+              child: const Text('Включить'),
+            ),
+          ],
+        ),
+      );
+      if (go == true) await FlutterCallkitIncoming.requestFullIntentPermission();
+    }
+
+    // 3. Работа в фоне: системное окно «Разрешить работу в фоне?».
+    if (!await AndroidSystem.isIgnoringBatteryOptimizations()) {
+      await AndroidSystem.requestIgnoreBatteryOptimizations();
+    }
+  }
 
   @override
   void didUpdateWidget(covariant ChatList oldWidget) {
@@ -442,6 +512,7 @@ class ChatListController extends State<ChatList>
           context,
         ).store.getString(_serverStoreNamespace);
         Matrix.of(context).backgroundPush?.setupPush(context);
+        _maybeAskCallSetup();
         // АлХиТех: окна FluffyChat про новую версию и пожертвования отключены,
         // обновления проверяет AppUpdateChecker.
       }
