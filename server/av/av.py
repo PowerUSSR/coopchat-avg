@@ -112,12 +112,29 @@ def mb_lookup(h):
     data = urllib.parse.urlencode({"query": "get_info", "hash": h}).encode()
     req = urllib.request.Request("https://mb-api.abuse.ch/api/v1/", data=data,
                                  headers={"Auth-Key": MB_AUTH_KEY, "User-Agent": UA})
+    # Ответ базы бывает очень большим и приходит медленно, а нам нужны
+    # только первые поля: статус и название угрозы. Читаем начало ответа.
+    # Читаем кусками и останавливаемся, как только увидели нужное
+    # (не дожидаясь всего ответа). Не больше 8 КБ и не дольше 10 секунд.
+    head = ""
+    deadline = time.time() + 10
     with urllib.request.urlopen(req, timeout=10) as r:
-        j = json.loads(r.read())
-    if j.get("query_status") == "ok" and j.get("data"):
-        d = j["data"][0]
-        return d.get("signature") or d.get("file_type") or "MalwareBazaar"
-    return ""
+        while len(head) < 8192 and time.time() < deadline:
+            chunk = r.read1(2048)
+            if not chunk:
+                break
+            head += chunk.decode("utf-8", "replace")
+            status = re.search(r'"query_status"\s*:\s*"(\w+)"', head)
+            if status and status.group(1) != "ok":
+                return ""
+            if re.search(r'"signature"\s*:\s*(null|"[^"]*")', head):
+                break
+    status = re.search(r'"query_status"\s*:\s*"(\w+)"', head)
+    if not status or status.group(1) != "ok":
+        return ""
+    sig = re.search(r'"signature"\s*:\s*"([^"]+)"', head)
+    ftype = re.search(r'"file_type"\s*:\s*"([^"]+)"', head)
+    return (sig and sig.group(1)) or (ftype and "опасный файл ." + ftype.group(1)) or "MalwareBazaar"
 
 
 def lookup(h):

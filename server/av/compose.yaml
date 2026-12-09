@@ -10,5 +10,5 @@ services:
       - ./data:/data
     ports:
       - "127.0.0.1:8095:8095"
-    mem_limit: 64m
+    mem_limit: 128m
     cpus: 0.25
