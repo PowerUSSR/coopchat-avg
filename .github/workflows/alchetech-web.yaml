@@ -65,6 +65,14 @@ jobs:
           cache: true
       - uses: ./.github/actions/free_up_space
       - uses: dtolnay/rust-toolchain@stable
+      - name: Firebase (push notifications)
+        env:
+          GOOGLE_SERVICES_JSON: ${{ secrets.GOOGLE_SERVICES_JSON }}
+        run: |
+          test -n "$GOOGLE_SERVICES_JSON" || { echo "Нет секрета GOOGLE_SERVICES_JSON"; exit 1; }
+          printf '%s' "$GOOGLE_SERVICES_JSON" > android/app/google-services.json
+          python3 -c "import json; d=json.load(open('android/app/google-services.json')); names=[c['client_info']['android_client_info']['package_name'] for c in d['client']]; print('packages:', names); assert 'ru.alchetech.chat' in names"
+          ./scripts/add-firebase-messaging.sh
       - run: flutter pub get
       - name: Signing key
         env:
