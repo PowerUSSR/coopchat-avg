@@ -172,7 +172,12 @@ class SettingsController extends State<Settings> {
   @override
   Widget build(BuildContext context) {
     final client = Matrix.of(context).client;
-    profileFuture ??= client.getProfileFromUserId(client.userID!);
+    // АлХиТех: свой профиль всегда берём с сервера, а не из памяти
+    // приложения, иначе новое имя и аватарка видны только через сутки.
+    profileFuture ??= client.getProfileFromUserId(
+      client.userID!,
+      maxCacheAge: Duration.zero,
+    );
     return SettingsView(this);
   }
 }
