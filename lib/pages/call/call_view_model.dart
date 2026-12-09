@@ -462,6 +462,13 @@ class CallViewModel extends ValueNotifier<CallViewModelState> {
           }
         },
       );
+    } else if (room.ownMatrixRtcMembership != null) {
+      // АлХиТех: подключение сорвалось, но запись «я в звонке» уже стоит —
+      // убираем её, иначе в чате висит несуществующий звонок.
+      await showFutureLoadingDialog(
+        context: context,
+        future: room.leaveMatrixRtcCall,
+      );
     }
     if (context.mounted) {
       Matrix.of(context).activeCallRoomId.value = null;
@@ -486,6 +493,8 @@ class CallViewModel extends ValueNotifier<CallViewModelState> {
         liveKitRoom.disconnect();
       }
       liveKitRoom.dispose();
+      room.leaveMatrixRtcCall();
+    } else if (room.ownMatrixRtcMembership != null) {
       room.leaveMatrixRtcCall();
     }
     _audioPlayer.dispose();
