@@ -91,7 +91,7 @@ jobs:
         run: |
           BUILD=$((3600 + ${{ github.run_number }}))
           echo "BUILD=$BUILD" >> $GITHUB_ENV
-          flutter build apk --release --build-number=$BUILD
+          flutter build apk --release --target-platform android-arm64 --split-debug-info=build/debug-info --build-number=$BUILD
       - name: Rename and version file
         run: |
           cp build/app/outputs/apk/release/app-release.apk coopchat.apk
