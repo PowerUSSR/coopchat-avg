@@ -126,14 +126,7 @@ class _PrivacyButtons extends StatelessWidget {
               onPressed: () => launchUrlString(AppSettings.website.value),
               child: Text(L10n.of(context).website, style: shadowTextStyle),
             ),
-            TextButton(
-              onPressed: () => launchUrlString(AppConfig.supportUrl),
-              child: Text(L10n.of(context).help, style: shadowTextStyle),
-            ),
-            TextButton(
-              onPressed: () => launchUrlString(AppSettings.privacyPolicy.value),
-              child: Text(L10n.of(context).privacy, style: shadowTextStyle),
-            ),
+            // АлХиТех: «Помощь» и «Конфиденциальность» вели на тот же сайт.
             TextButton(
               onPressed: () => PlatformInfos.showDialog(context),
               child: Text(L10n.of(context).about, style: shadowTextStyle),
