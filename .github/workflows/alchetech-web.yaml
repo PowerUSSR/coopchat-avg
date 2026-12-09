@@ -1,4 +1,4 @@
-name: AlCheTech Chat Web
+name: AlCheTech Chat
 
 on:
   push:
@@ -31,6 +31,20 @@ jobs:
         run: |
           sed -i 's|_flutter.loader.load({|_flutter.loader.load({config:{canvasKitBaseUrl:"/canvaskit/"},|' build/web/flutter_bootstrap.js
           grep -q 'canvasKitBaseUrl' build/web/flutter_bootstrap.js
+      - name: Disable Flutter service worker (always load fresh version)
+        run: |
+          python3 - <<'PY'
+          import re, pathlib
+          p = pathlib.Path('build/web/flutter_bootstrap.js')
+          s = p.read_text()
+          s2 = re.sub(r'serviceWorkerSettings:\s*\{[^}]*\}\s*,?', '', s)
+          assert s2 != s, 'serviceWorkerSettings not found'
+          p.write_text(s2)
+          pathlib.Path('build/web/flutter_service_worker.js').write_text(
+              "self.addEventListener('install',()=>self.skipWaiting());"
+              "self.addEventListener('activate',e=>e.waitUntil(self.registration.unregister()));"
+          )
+          PY
       - name: Pack
         run: tar -czf coopchat-web.tar.gz -C build web
       - name: Publish to release web-latest
@@ -40,3 +54,39 @@ jobs:
           name: Web build (latest)
           files: coopchat-web.tar.gz
           make_latest: true
+
+  build_apk:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version-file: .fvmrc
+          cache: true
+      - uses: ./.github/actions/free_up_space
+      - uses: dtolnay/rust-toolchain@stable
+      - run: flutter pub get
+      - name: Signing key
+        env:
+          KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          KEYSTORE_PASS: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+        run: |
+          test -n "$KEYSTORE_B64" || { echo "Нет секрета ANDROID_KEYSTORE_BASE64"; exit 1; }
+          echo "$KEYSTORE_B64" | base64 --decode --ignore-garbage > android/key.jks
+          {
+            echo "storePassword=$KEYSTORE_PASS"
+            echo "keyPassword=$KEYSTORE_PASS"
+            echo "keyAlias=alchetech"
+            echo "storeFile=../key.jks"
+          } > android/key.properties
+      - name: Build APK
+        run: flutter build apk --release --build-number=$((3600 + ${{ github.run_number }}))
+      - name: Rename
+        run: cp build/app/outputs/apk/release/app-release.apk coopchat.apk
+      - name: Publish to release android-latest
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: android-latest
+          name: Android (latest)
+          files: coopchat.apk
+          make_latest: false
