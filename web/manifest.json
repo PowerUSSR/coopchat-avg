@@ -1,11 +1,11 @@
 {
-    "name": "FluffyChat",
-    "short_name": "FluffyChat",
+    "name": "АлХиТех Чат",
+    "short_name": "АлХиТех Чат",
     "start_url": ".",
     "display": "standalone",
     "background_color": "#FFFFFF",
-    "theme_color": "#41a2bc",
-    "description": "The cutest messenger in the Matrix network",
+    "theme_color": "#0E2418",
+    "description": "Корпоративный чат АлХиТех и А-ВАГО",
     "orientation": "portrait-primary",
     "prefer_related_applications": false,
     "icons": [

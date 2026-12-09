@@ -337,6 +337,14 @@ class ChatView extends StatelessWidget {
                     top: false,
                     child: Stack(
                       children: <Widget>[
+                        if (accountConfig.wallpaperUrl == null)
+                          Positioned.fill(
+                            child: ColoredBox(
+                              color: theme.brightness == Brightness.light
+                                  ? const Color(0xFFEFEAE2)
+                                  : const Color(0xFF0B141A),
+                            ),
+                          ),
                         if (accountConfig.wallpaperUrl != null)
                           Opacity(
                             opacity: accountConfig.wallpaperOpacity ?? 0.5,

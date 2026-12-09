@@ -1,0 +1,42 @@
+name: AlCheTech Chat Web
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: alchetech_web
+  cancel-in-progress: true
+
+jobs:
+  build_web:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version-file: .fvmrc
+          cache: true
+      - run: flutter pub get
+      - name: Prepare web
+        run: ./scripts/prepare-web.sh
+      - run: rm -f ./assets/vodozemac/.gitignore
+      - name: Build web
+        run: flutter build web --dart-define=FLUTTER_WEB_CANVASKIT_URL=canvaskit/ --release --base-href "/"
+      - name: Use local CanvasKit instead of Google CDN
+        run: |
+          sed -i 's|_flutter.loader.load({|_flutter.loader.load({config:{canvasKitBaseUrl:"/canvaskit/"},|' build/web/flutter_bootstrap.js
+          grep -q 'canvasKitBaseUrl' build/web/flutter_bootstrap.js
+      - name: Pack
+        run: tar -czf coopchat-web.tar.gz -C build web
+      - name: Publish to release web-latest
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: web-latest
+          name: Web build (latest)
+          files: coopchat-web.tar.gz
+          make_latest: true
