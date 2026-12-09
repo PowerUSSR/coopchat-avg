@@ -222,7 +222,15 @@ class FileGuard {
     if (byName.risk == FileRisk.block) return byName;
     // Фото, видео и звук не проверяем по отпечатку — экономим время и заряд.
     if (_isMediaName(name)) return byName;
-    if (length != null && length > _maxBytesToInspect) return byName;
+    if (length != null && length > _maxBytesToInspect) {
+      if (byName.risk == FileRisk.ok && extensionOf(name) == 'zip') {
+        return const FileVerdict(
+          FileRisk.warn,
+          'Архив слишком большой, проверить его содержимое не удалось.',
+        );
+      }
+      return byName;
+    }
 
     final bytes = await readBytes();
     var verdict = byName;
@@ -251,11 +259,31 @@ class FileGuard {
     List<XFile> files,
   ) async {
     final warnings = <String>[];
+    // Максимальный размер файла на сервере (по умолчанию 100 МБ).
+    var maxUpload = 100 * 1000 * 1000;
+    try {
+      final config = await client.getConfig();
+      maxUpload = config.mUploadSize ?? maxUpload;
+    } catch (_) {}
     for (final file in files) {
       int? length;
       try {
         length = await file.length();
       } catch (_) {}
+      if (length != null && length > maxUpload) {
+        if (!context.mounted) return false;
+        await showOkAlertDialog(
+          context: context,
+          title: '❌ Файл слишком большой',
+          message:
+              '«${file.name}» — ${(length / 1000000).toStringAsFixed(1)} МБ.\n\n'
+              'Максимальный размер файла в чате — '
+              '${(maxUpload / 1000000).round()} МБ. '
+              'Разделите архив на части или передайте файл через файлообменник.',
+          okLabel: 'Понятно',
+        );
+        return false;
+      }
       final verdict = await inspect(
         client,
         file.name,
