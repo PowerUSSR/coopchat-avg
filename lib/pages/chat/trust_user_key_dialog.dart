@@ -34,6 +34,17 @@ Future<bool> showTrustUserInRoomDialog(BuildContext context, Room room) async {
 
   if (users.isEmpty) return true;
 
+  // АлХиТех: закрытый корпоративный сервер — не пугаем сотрудников окном
+  // с публичными ключами перед первым сообщением. Шифрование остаётся,
+  // ключ собеседника принимается автоматически (как «Продолжить»).
+  const autoTrustOnFirstUse = true;
+  if (autoTrustOnFirstUse) {
+    for (final user in users) {
+      room.client.userDeviceKeys[user.id]?.masterKey?.trustOnFirstUse();
+    }
+    return true;
+  }
+
   final l10n = L10n.of(context);
   final theme = Theme.of(context);
 
