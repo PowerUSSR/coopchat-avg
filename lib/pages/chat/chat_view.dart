@@ -247,11 +247,23 @@ class ChatView extends StatelessWidget {
                         ),
                       )
                     else if (controller.room.hasPermissionForMatrixRtcCall &&
-                        controller.supportLiveKitCalls)
+                        controller.supportLiveKitCalls) ...[
                       IconButton(
-                        icon: Icon(Icons.call_outlined),
-                        onPressed: controller.startOrJoinVideoCall,
+                        tooltip: L10n.of(context).videoCall,
+                        icon: const Icon(Icons.videocam_outlined),
+                        onPressed: controller.startVideoCall,
                       ),
+                      IconButton(
+                        tooltip: L10n.of(context).voiceCall,
+                        icon: const Icon(Icons.call_outlined),
+                        onPressed: controller.startVoiceCall,
+                      ),
+                    ],
+                    IconButton(
+                      tooltip: L10n.of(context).search,
+                      icon: const Icon(Icons.search),
+                      onPressed: controller.openChatSearch,
+                    ),
                     ChatSettingsPopupMenu(controller.room, true),
                   ],
                 ],

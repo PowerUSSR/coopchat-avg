@@ -255,7 +255,10 @@ class CallViewModel extends ValueNotifier<CallViewModelState> {
       await connect();
     } else {
       value.localVideoTrack = await _tryCreateCameraTrack();
-      if (room.getActiveMatrixRtcMembers().firstOrNull?.callIntent == .voice) {
+      final requestedIntent = requestedMatrixRtcCallIntent;
+      requestedMatrixRtcCallIntent = null;
+      if (room.getActiveMatrixRtcMembers().firstOrNull?.callIntent == .voice ||
+          requestedIntent == MatrixRtcCallIntent.voice) {
         value.localVideoTrack?.mute();
       }
       value.localVideoTrack?.addListener(notifyListeners);

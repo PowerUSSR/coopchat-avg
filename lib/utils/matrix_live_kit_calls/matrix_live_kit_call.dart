@@ -360,6 +360,9 @@ class MatrixRtcCredentials {
       );
 }
 
+/// АлХиТех: какой звонок выбрали кнопкой в шапке чата (голос или видео).
+MatrixRtcCallIntent? requestedMatrixRtcCallIntent;
+
 enum MatrixRtcCallIntent {
   voice(callKitType: 0),
   video(callKitType: 1);

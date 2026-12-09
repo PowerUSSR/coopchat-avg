@@ -1707,6 +1707,18 @@ class ChatController extends State<ChatPageWithRoom>
     Matrix.of(context).activeCallRoomId.value = room.id;
   }
 
+  void startVideoCall() {
+    requestedMatrixRtcCallIntent = MatrixRtcCallIntent.video;
+    startOrJoinVideoCall();
+  }
+
+  void startVoiceCall() {
+    requestedMatrixRtcCallIntent = MatrixRtcCallIntent.voice;
+    startOrJoinVideoCall();
+  }
+
+  void openChatSearch() => context.go('/rooms/${room.id}/search');
+
   bool supportLiveKitCalls = false;
 
   Future<void> _cancelEditWithConfirmation() async {
