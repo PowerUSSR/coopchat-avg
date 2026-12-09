@@ -58,7 +58,14 @@ abstract class PlatformInfos {
 
   static Future<void> showDialog(BuildContext context) async {
     final l10n = L10n.of(context);
-    final version = await PlatformInfos.getVersion();
+    // АлХиТех: показываем номер сборки — его спрашиваем, когда что-то не работает.
+    var version = await PlatformInfos.getVersion();
+    if (!kIsWeb) {
+      try {
+        final info = await PackageInfo.fromPlatform();
+        version = '${info.version} (сборка ${info.buildNumber})';
+      } catch (_) {}
+    }
     if (!context.mounted) return;
     showAboutDialog(
       context: context,
@@ -78,18 +85,6 @@ abstract class PlatformInfos {
               },
               icon: const Icon(Icons.list_outlined),
               label: Text(l10n.logs),
-            );
-          },
-        ),
-        Builder(
-          builder: (innerContext) {
-            return TextButton.icon(
-              onPressed: () {
-                context.go('/configs');
-                Navigator.of(innerContext).pop();
-              },
-              icon: const Icon(Icons.settings_applications_outlined),
-              label: Text(l10n.advancedConfigs),
             );
           },
         ),

@@ -166,14 +166,7 @@ class SettingsView extends StatelessWidget {
                 );
               },
             ),
-            SwitchListTile.adaptive(
-              controlAffinity: ListTileControlAffinity.trailing,
-              value: controller.cryptoIdentityConnected == true,
-              secondary: const Icon(Icons.backup_outlined),
-              title: Text(L10n.of(context).chatBackup),
-              onChanged: controller.firstRunBootstrapAction,
-              contentPadding: EdgeInsets.only(left: 16, right: 8),
-            ),
+            // АлХиТех: «Резервное копирование чата» перенесено в «Безопасность».
             FutureBuilder(
               future: Result.capture(
                 Matrix.of(context).client.getAuthMetadata(),
@@ -235,18 +228,7 @@ class SettingsView extends StatelessWidget {
                   : null,
             ),
             Divider(color: theme.dividerColor),
-            ListTile(
-              leading: const Icon(Icons.dns_outlined),
-              title: Text(
-                L10n.of(context).aboutHomeserver(
-                  Matrix.of(context).client.userID?.domain ?? 'homeserver',
-                ),
-              ),
-              onTap: () => context.go('/rooms/settings/homeserver'),
-              tileColor: activeRoute.startsWith('/rooms/settings/homeserver')
-                  ? theme.colorScheme.surfaceContainerHigh
-                  : null,
-            ),
+            // АлХиТех: страница «О сервере» скрыта — она для администратора.
             ListTile(
               leading: const Icon(Icons.privacy_tip_outlined),
               title: Text(L10n.of(context).privacy),

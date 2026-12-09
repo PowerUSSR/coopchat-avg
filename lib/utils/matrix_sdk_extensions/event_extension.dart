@@ -4,6 +4,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 import 'package:async/async.dart' as async;
+import 'package:fluffychat/utils/file_guard.dart';
 import 'package:fluffychat/utils/size_string.dart';
 import 'package:fluffychat/widgets/future_loading_dialog.dart';
 import 'package:flutter/foundation.dart';
@@ -31,15 +32,24 @@ extension LocalizedBody on Event {
   Future<void> saveFile(BuildContext context) async {
     final matrixFile = await _getFile(context);
     if (!context.mounted) return;
+    final file = matrixFile.result;
+    if (file == null) return;
+    // АлХиТех: проверка полученного файла перед сохранением.
+    if (!await FileGuard.confirmOpen(context, room.client, file)) return;
+    if (!context.mounted) return;
 
-    matrixFile.result?.save(context);
+    file.save(context);
   }
 
   Future<void> shareFile(BuildContext context) async {
     final matrixFile = await _getFile(context);
     if (!context.mounted) return;
+    final file = matrixFile.result;
+    if (file == null) return;
+    if (!await FileGuard.confirmOpen(context, room.client, file)) return;
+    if (!context.mounted) return;
 
-    matrixFile.result?.share(context);
+    file.share(context);
   }
 
   bool get isAttachmentSmallEnough =>

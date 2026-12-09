@@ -392,6 +392,19 @@ class CallPage extends StatelessWidget {
                 spacing: mini ? 8 : 16,
                 children: [
                   if (localParticipant != null) ...[
+                    if (PlatformInfos.isMobile)
+                      IconButton(
+                        tooltip: L10n.of(context).preferSpeaker,
+                        style: viewModel.isSpeakerOn
+                            ? iconButtonStyleActive
+                            : iconButtonStyle,
+                        onPressed: viewModel.toggleSpeaker,
+                        icon: Icon(
+                          viewModel.isSpeakerOn
+                              ? Icons.volume_up
+                              : Icons.volume_up_outlined,
+                        ),
+                      ),
                     IconButton(
                       tooltip: L10n.of(context).toggleMicrophone,
                       style: iconButtonStyle,
@@ -424,9 +437,7 @@ class CallPage extends StatelessWidget {
                         style: userIsScreensharing
                             ? iconButtonStyleActive
                             : iconButtonStyle,
-                        onPressed: () => localParticipant.setScreenShareEnabled(
-                          !userIsScreensharing,
-                        ),
+                        onPressed: () => viewModel.toggleScreenShare(context),
                         icon: Icon(
                           userIsScreensharing
                               ? Icons.stop_screen_share

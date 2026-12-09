@@ -10,6 +10,7 @@ import 'package:fluffychat/widgets/adaptive_dialogs/show_text_input_dialog.dart'
 import 'package:fluffychat/widgets/app_lock.dart';
 import 'package:fluffychat/widgets/future_loading_dialog.dart';
 import 'package:fluffychat/widgets/matrix.dart';
+import 'package:go_router/go_router.dart';
 import 'package:local_auth/local_auth.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:matrix/matrix.dart';
@@ -153,6 +154,50 @@ class SettingsSecurityController extends State<SettingsSecurity> {
   }
 
   Future<void> dehydrateAction() => Matrix.of(context).dehydrateAction(context);
+
+  // АлХиТех: «Резервное копирование чата» (перенесено из главных настроек).
+  bool? cryptoIdentityConnected;
+
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addPostFrameCallback((_) => checkBootstrap());
+  }
+
+  Future<void> checkBootstrap() async {
+    final client = Matrix.of(context).client;
+    if (!client.encryptionEnabled) return;
+    if (!client.isLogged()) return;
+    await client.accountDataLoading;
+    await client.userDeviceKeysLoading;
+    if (client.prevBatch == null) {
+      await client.onSync.stream.first;
+    }
+    final state = await client.getCryptoIdentityState();
+    if (!mounted) return;
+    setState(() {
+      cryptoIdentityConnected = state.initialized && state.connected;
+    });
+  }
+
+  Future<void> chatBackupAction([_]) async {
+    if (cryptoIdentityConnected == true) {
+      final action = await showOkCancelAlertDialog(
+        context: context,
+        title: L10n.of(context).chatBackup,
+        message: L10n.of(context).onlineKeyBackupEnabled,
+        okLabel: L10n.of(context).resetRecoveryKey,
+        cancelLabel: L10n.of(context).close,
+        isDestructive: true,
+      );
+      if (action != OkCancelResult.ok) return;
+      if (!mounted) return;
+      await context.push('/backup?reset=true');
+      return;
+    }
+    await context.push('/backup');
+    checkBootstrap();
+  }
 
   Future<void> changeShareKeysWith(ShareKeysWith? shareKeysWith) async {
     if (shareKeysWith == null) return;

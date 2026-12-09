@@ -16,6 +16,8 @@ import 'package:fluffychat/utils/matrix_live_kit_calls/matrix_live_kit_call_memb
 import 'package:fluffychat/utils/notifications/call_kit_params.dart';
 import 'package:fluffychat/utils/platform_infos.dart';
 import 'package:fluffychat/utils/position_from_build_context.dart';
+import 'package:fluffychat/utils/screen_share_limit.dart';
+import 'package:fluffychat/widgets/adaptive_dialogs/show_ok_cancel_alert_dialog.dart';
 import 'package:fluffychat/widgets/future_loading_dialog.dart';
 import 'package:fluffychat/widgets/matrix.dart';
 import 'package:flutter/foundation.dart';
@@ -209,9 +211,9 @@ class CallViewModel extends ValueNotifier<CallViewModelState> {
         defaultScreenShareCaptureOptions: lk.ScreenShareCaptureOptions(
           useiOSBroadcastExtension: PlatformInfos.isIOS,
         ),
-        defaultAudioOutputOptions: lk.AudioOutputOptions(
-          speakerOn: PlatformInfos.isMobile,
-        ),
+        // АлХиТех: громкую связь выбираем сами (голос — к уху, видео — динамик),
+        // иначе LiveKit при подключении всегда включал динамик.
+        defaultAudioOutputOptions: const lk.AudioOutputOptions(),
         encryption: lk.E2EEOptions(keyProvider: baseKeyProvider),
       ),
     );
@@ -602,6 +604,44 @@ class CallViewModel extends ValueNotifier<CallViewModelState> {
     );
     if (source == null) return;
     await value.room?.setAudioInputDevice(source);
+  }
+
+  /// АлХиТех: показ экрана с ограничением мест на весь сервер.
+  Future<void> toggleScreenShare(BuildContext context) async {
+    final liveKitRoom = value.room;
+    final local = liveKitRoom?.localParticipant;
+    if (liveKitRoom == null || local == null) return;
+    final sharing = local.isScreenShareEnabled();
+    if (!sharing) {
+      final group = liveKitRoom.remoteParticipants.length + 1 >= 3;
+      final slot = await ScreenShareLimit.request(room.client, group: group);
+      if (!slot.allowed) {
+        if (!context.mounted) return;
+        await showOkAlertDialog(
+          context: context,
+          title: 'Все места для показа экрана заняты',
+          message: group
+              ? 'Сейчас в групповых звонках уже показывают экран '
+                    '${slot.active} из ${slot.limit}. Подождите, пока кто-то '
+                    'закончит показ, и попробуйте снова.'
+              : 'Сейчас в звонках один на один уже показывают экран '
+                    '${slot.active} из ${slot.limit}. Подождите, пока кто-то '
+                    'закончит показ, и попробуйте снова.',
+          okLabel: 'Понятно',
+        );
+        return;
+      }
+    }
+    await local.setScreenShareEnabled(!sharing);
+    notifyListeners();
+  }
+
+  /// АлХиТех: кнопка «Динамик» как в WhatsApp.
+  bool get isSpeakerOn => lk.AudioManager.instance.isSpeakerOutputPreferred;
+
+  Future<void> toggleSpeaker() async {
+    await lk.AudioManager.instance.setSpeakerOutputPreferred(!isSpeakerOn);
+    notifyListeners();
   }
 
   Future<void> selectSpeaker(BuildContext context) async {

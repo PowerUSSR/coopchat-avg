@@ -1,0 +1,14 @@
+services:
+  av:
+    image: python:3.12-alpine
+    container_name: alchetech-av
+    restart: unless-stopped
+    command: ["python", "-u", "/app/av.py"]
+    env_file: .env
+    volumes:
+      - ./av.py:/app/av.py:ro
+      - ./data:/data
+    ports:
+      - "127.0.0.1:8095:8095"
+    mem_limit: 64m
+    cpus: 0.25

@@ -172,6 +172,13 @@ class SettingsSecurityView extends StatelessWidget {
                       ),
                     ),
                   ),
+                  SwitchListTile.adaptive(
+                    controlAffinity: ListTileControlAffinity.trailing,
+                    value: controller.cryptoIdentityConnected == true,
+                    secondary: const Icon(Icons.backup_outlined),
+                    title: Text(L10n.of(context).chatBackup),
+                    onChanged: controller.chatBackupAction,
+                  ),
                   Divider(color: theme.dividerColor),
                   ListTile(
                     title: Text(

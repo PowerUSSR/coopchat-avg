@@ -2800,7 +2800,7 @@
     "stopScreensharing": "Остановить показ экрана",
     "raiseHand": "Поднять руку",
     "stopRaiseHand": "Положить руку",
-    "preferSpeaker": "Предпочитаемый спикер",
+    "preferSpeaker": "Громкая связь",
     "unexpectedErrorOccurded": "К сожалению, произошла непредвиденная ошибка: {msg}",
     "@unexpectedErrorOccurded": {
         "placeholders": {

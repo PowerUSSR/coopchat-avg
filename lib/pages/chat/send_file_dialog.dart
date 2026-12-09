@@ -14,6 +14,7 @@ import 'package:fluffychat/config/app_config.dart';
 import 'package:fluffychat/l10n/l10n.dart';
 import 'package:fluffychat/pages/chat/image_edit_geometry.dart';
 import 'package:fluffychat/pages/chat/trust_user_key_dialog.dart';
+import 'package:fluffychat/utils/file_guard.dart';
 import 'package:fluffychat/utils/matrix_sdk_extensions/matrix_file_extension.dart';
 import 'package:fluffychat/utils/other_party_can_receive.dart';
 import 'package:fluffychat/utils/platform_infos.dart';
@@ -85,6 +86,14 @@ class SendFileDialogState extends State<SendFileDialog> {
   Future<void> _send(String? uniqueFileType) async {
     final l10n = L10n.of(context);
     final scaffoldMessenger = ScaffoldMessenger.of(widget.outerContext);
+
+    // АлХиТех: проверка файлов «антивирусом» до шифрования и отправки.
+    final allowed = await FileGuard.confirmSend(
+      widget.outerContext,
+      widget.room.client,
+      _files,
+    );
+    if (!context.mounted || !allowed) return;
 
     final proceed = await showTrustUserInRoomDialog(
       widget.outerContext,
