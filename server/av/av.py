@@ -35,6 +35,7 @@ WHOAMI_URL = os.environ.get(
 MB_AUTH_KEY = os.environ.get("MB_AUTH_KEY", "").strip()
 BLOCKLIST = os.environ.get("BLOCKLIST", "/data/blocklist.txt")
 MAX_HASHES = 20
+UA = "alchetech-av/1.0 (+https://chatcoop.a-vago.ru)"
 # Ограничение показа экрана (на весь сервер)
 LK_URL = os.environ.get("LK_URL", "https://chatcoop.a-vago.ru/livekit/sfu").rstrip("/")
 LK_KEY = os.environ.get("LK_KEY", "").strip()
@@ -82,7 +83,8 @@ def token_ok(token):
             return hit[1]
     ok = False
     try:
-        req = urllib.request.Request(WHOAMI_URL, headers={"Authorization": "Bearer " + token})
+        req = urllib.request.Request(WHOAMI_URL, headers={"Authorization": "Bearer " + token,
+                                                          "User-Agent": UA})
         with urllib.request.urlopen(req, timeout=5) as r:
             ok = r.status == 200 and "user_id" in json.loads(r.read())
     except Exception:
@@ -109,8 +111,8 @@ def rate_ok(token):
 def mb_lookup(h):
     data = urllib.parse.urlencode({"query": "get_info", "hash": h}).encode()
     req = urllib.request.Request("https://mb-api.abuse.ch/api/v1/", data=data,
-                                 headers={"Auth-Key": MB_AUTH_KEY})
-    with urllib.request.urlopen(req, timeout=6) as r:
+                                 headers={"Auth-Key": MB_AUTH_KEY, "User-Agent": UA})
+    with urllib.request.urlopen(req, timeout=10) as r:
         j = json.loads(r.read())
     if j.get("query_status") == "ok" and j.get("data"):
         d = j["data"][0]
@@ -156,7 +158,7 @@ def lk_call(method, body, video):
         LK_URL + "/twirp/livekit.RoomService/" + method,
         data=json.dumps(body).encode(),
         headers={"Authorization": "Bearer " + lk_token(video),
-                 "Content-Type": "application/json"})
+                 "Content-Type": "application/json", "User-Agent": UA})
     with urllib.request.urlopen(req, timeout=5) as r:
         return json.loads(r.read() or b"{}")
 
