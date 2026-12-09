@@ -1042,7 +1042,9 @@ class ChatController extends State<ChatPageWithRoom>
       bytes = remuxOggOpus(bytes);
     }
 
-    final mimeType = lookupMimeType(fileName, headerBytes: bytes);
+    var mimeType = lookupMimeType(fileName, headerBytes: bytes);
+    // АлХиТех: Chrome пишет голос в WebM, это звук, а не видео.
+    if (mimeType == 'video/webm') mimeType = 'audio/webm';
     final extension = mimeType == null ? null : extensionFromMime(mimeType);
     if (extension != null) {
       fileName =

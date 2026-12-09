@@ -41,7 +41,7 @@ abstract class PlatformInfos {
       PlatformInfos.isWeb || PlatformInfos.isMobile;
 
   /// Web could also record in theory but currently creates broken opus
-  static bool get platformCanRecord => (isMobile || isMacOS);
+  static bool get platformCanRecord => (isWeb || isMobile || isMacOS);
 
   static bool get supportsAppLock => (isMobile || isMacOS);
 
