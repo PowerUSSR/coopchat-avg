@@ -96,7 +96,7 @@ class ThemeController extends State<ThemeBuilder> {
       create: (_) => this,
       child: DynamicColorBuilder(
         builder: (light, _) =>
-            widget.builder(context, themeMode, primaryColor ?? light?.primary),
+            widget.builder(context, themeMode, primaryColor),
       ),
     );
   }

@@ -80,13 +80,21 @@ jobs:
             echo "storeFile=../key.jks"
           } > android/key.properties
       - name: Build APK
-        run: flutter build apk --release --build-number=$((3600 + ${{ github.run_number }}))
-      - name: Rename
-        run: cp build/app/outputs/apk/release/app-release.apk coopchat.apk
+        run: |
+          BUILD=$((3600 + ${{ github.run_number }}))
+          echo "BUILD=$BUILD" >> $GITHUB_ENV
+          flutter build apk --release --build-number=$BUILD
+      - name: Rename and version file
+        run: |
+          cp build/app/outputs/apk/release/app-release.apk coopchat.apk
+          echo "{\"build\": $BUILD, \"url\": \"https://chatcoop.a-vago.ru/dl/vw33759ty1ulx9y1gc4p/coopchat.apk\"}" > android-version.json
+          cat android-version.json
       - name: Publish to release android-latest
         uses: softprops/action-gh-release@v2
         with:
           tag_name: android-latest
           name: Android (latest)
-          files: coopchat.apk
+          files: |
+            coopchat.apk
+            android-version.json
           make_latest: false
