@@ -177,7 +177,7 @@ class CallViewModel extends ValueNotifier<CallViewModelState> {
       _onCallEncryptionKeys,
     );
 
-    await WakelockPlus.enable();
+    await _safeWakelock(true);
     await lk.LiveKitClient.initialize();
 
     // kHKDF matches the key derivation used by element-web's LiveKit JS SDK
@@ -489,7 +489,7 @@ class CallViewModel extends ValueNotifier<CallViewModelState> {
       room.leaveMatrixRtcCall();
     }
     _audioPlayer.dispose();
-    WakelockPlus.disable();
+    _safeWakelock(false);
     super.dispose();
   }
 
@@ -638,5 +638,19 @@ class CallViewModel extends ValueNotifier<CallViewModelState> {
     );
     if (source == null) return;
     await value.room?.setAudioOutputDevice(source);
+  }
+}
+
+/// АлХиТех: в браузере блокировка экрана может быть запрещена
+/// или не поддерживаться (Firefox). Это не должно ломать звонок и запись.
+Future<void> _safeWakelock(bool enable) async {
+  try {
+    if (enable) {
+      await WakelockPlus.enable();
+    } else {
+      await WakelockPlus.disable();
+    }
+  } catch (e) {
+    Logs().w('Wakelock unavailable', e);
   }
 }

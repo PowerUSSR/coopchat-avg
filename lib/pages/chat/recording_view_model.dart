@@ -87,7 +87,7 @@ class RecordingViewModelState extends State<RecordingViewModel> {
         );
         return;
       }
-      await WakelockPlus.enable();
+      await _safeWakelock(true);
 
       await audioRecorder.start(
         RecordConfig(
@@ -138,7 +138,7 @@ class RecordingViewModelState extends State<RecordingViewModel> {
   }
 
   void _reset() {
-    WakelockPlus.disable();
+    _safeWakelock(false);
     _recorderSubscription?.cancel();
     _audioRecorder?.stop();
     _audioRecorder = null;
@@ -217,5 +217,19 @@ extension on AudioEncoder {
       case AudioEncoder.pcm16bits:
         throw UnsupportedError('Not yet used');
     }
+  }
+}
+
+/// АлХиТех: в браузере блокировка экрана может быть запрещена
+/// или не поддерживаться (Firefox). Это не должно ломать звонок и запись.
+Future<void> _safeWakelock(bool enable) async {
+  try {
+    if (enable) {
+      await WakelockPlus.enable();
+    } else {
+      await WakelockPlus.disable();
+    }
+  } catch (e) {
+    Logs().w('Wakelock unavailable', e);
   }
 }
