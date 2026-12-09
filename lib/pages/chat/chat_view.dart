@@ -14,6 +14,7 @@ import 'package:fluffychat/pages/chat/chat_app_bar_title.dart';
 import 'package:fluffychat/pages/chat/chat_event_list.dart';
 import 'package:fluffychat/pages/chat/pinned_events.dart';
 import 'package:fluffychat/pages/chat/reply_display.dart';
+import 'package:fluffychat/utils/friendship.dart';
 import 'package:fluffychat/utils/account_config.dart';
 import 'package:fluffychat/utils/matrix_live_kit_calls/matrix_live_kit_call.dart';
 import 'package:fluffychat/widgets/chat_settings_popup_menu.dart';
@@ -247,7 +248,8 @@ class ChatView extends StatelessWidget {
                         ),
                       )
                     else if (controller.room.hasPermissionForMatrixRtcCall &&
-                        controller.supportLiveKitCalls) ...[
+                        controller.supportLiveKitCalls &&
+                        controller.room.isFriendActive) ...[
                       IconButton(
                         tooltip: L10n.of(context).videoCall,
                         icon: const Icon(Icons.videocam_outlined),
@@ -412,6 +414,8 @@ class ChatView extends StatelessWidget {
                                         ),
                                         onPressed: controller.goToNewRoomAction,
                                       )
+                                    : !controller.room.isFriendActive
+                                    ? FriendshipBanner(room: controller.room)
                                     : !controller.room.canSendDefaultMessages &&
                                           controller.room.membership !=
                                               Membership.invite

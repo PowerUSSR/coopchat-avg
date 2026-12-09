@@ -6,6 +6,7 @@
 import 'dart:async';
 
 import 'package:fluffychat/l10n/l10n.dart';
+import 'package:fluffychat/utils/friendship.dart';
 import 'package:fluffychat/widgets/adaptive_dialogs/show_ok_cancel_alert_dialog.dart';
 import 'package:fluffychat/widgets/future_loading_dialog.dart';
 import 'package:go_router/go_router.dart';
@@ -14,7 +15,7 @@ import 'package:matrix/matrix.dart';
 
 import 'matrix.dart';
 
-enum ChatPopupMenuActions { details, encryption, leave, search }
+enum ChatPopupMenuActions { details, encryption, leave, search, unfriend }
 
 class ChatSettingsPopupMenu extends StatefulWidget {
   final Room room;
@@ -79,6 +80,28 @@ class ChatSettingsPopupMenuState extends State<ChatSettingsPopupMenu> {
               case ChatPopupMenuActions.details:
                 _showChatDetails();
                 break;
+              case ChatPopupMenuActions.unfriend:
+                // АлХиТех: удалить из друзей, переписка остаётся.
+                {
+                  final name = widget.room.friendName(context);
+                  final confirmed = await showOkCancelAlertDialog(
+                    context: context,
+                    title: 'Удалить $name из друзей?',
+                    message:
+                        'Переписка сохранится, но писать и звонить друг другу '
+                        'будет нельзя, пока снова не добавите друг друга.',
+                    okLabel: 'Удалить из друзей',
+                    cancelLabel: L10n.of(context).cancel,
+                    isDestructive: true,
+                  );
+                  if (confirmed != OkCancelResult.ok) return;
+                  if (!context.mounted) return;
+                  await showFutureLoadingDialog(
+                    context: context,
+                    future: () => widget.room.setFriendship('removed'),
+                  );
+                }
+                break;
               case ChatPopupMenuActions.search:
                 context.go('/rooms/${widget.room.id}/search');
                 break;
@@ -118,6 +141,27 @@ class ChatSettingsPopupMenuState extends State<ChatSettingsPopupMenu> {
                     const Icon(Icons.lock_outlined),
                     const SizedBox(width: 12),
                     Text(L10n.of(context).encryption),
+                  ],
+                ),
+              ),
+            if (widget.room.isDirectChat &&
+                widget.room.membership == Membership.join &&
+                widget.room.friendshipStatus == 'active')
+              PopupMenuItem<ChatPopupMenuActions>(
+                value: ChatPopupMenuActions.unfriend,
+                child: Row(
+                  children: [
+                    Icon(
+                      Icons.person_remove_outlined,
+                      color: Theme.of(context).colorScheme.error,
+                    ),
+                    const SizedBox(width: 12),
+                    Text(
+                      'Удалить из друзей',
+                      style: TextStyle(
+                        color: Theme.of(context).colorScheme.error,
+                      ),
+                    ),
                   ],
                 ),
               ),

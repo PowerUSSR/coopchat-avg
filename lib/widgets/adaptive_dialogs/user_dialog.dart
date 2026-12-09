@@ -262,7 +262,7 @@ class UserDialog extends StatelessWidget {
                       },
                 child: Text(
                   directChatRoomId == null
-                      ? L10n.of(context).createNewChat
+                      ? 'Добавить в друзья' // АлХиТех: приглашение в личный чат = заявка
                       : L10n.of(context).sendAMessage,
                   style: TextStyle(color: theme.colorScheme.secondary),
                 ),

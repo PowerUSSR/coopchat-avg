@@ -13,6 +13,7 @@ import 'package:fluffychat/config/app_config.dart';
 import 'package:fluffychat/config/themes.dart';
 import 'package:fluffychat/l10n/l10n.dart';
 import 'package:fluffychat/pages/chat_list/chat_list_view.dart';
+import 'package:fluffychat/utils/friendship.dart';
 import 'package:fluffychat/utils/error_reporter.dart';
 import 'package:fluffychat/utils/localized_exception_extension.dart';
 import 'package:fluffychat/utils/matrix_sdk_extensions/matrix_locals.dart';
@@ -49,7 +50,7 @@ extension LocalizedActiveFilter on ActiveFilter {
       case ActiveFilter.allChats:
         return L10n.of(context).all;
       case ActiveFilter.messages:
-        return L10n.of(context).messages;
+        return 'Друзья'; // АлХиТех: вместо «Сообщения»
       case ActiveFilter.unread:
         return L10n.of(context).unread;
       case ActiveFilter.groups:
@@ -155,7 +156,7 @@ class ChatListController extends State<ChatList>
       case ActiveFilter.allChats:
         return (room) => true;
       case ActiveFilter.messages:
-        return (room) => !room.isSpace && room.isDirectChat;
+        return (room) => room.isFriendForList;
       case ActiveFilter.groups:
         return (room) => !room.isSpace && !room.isDirectChat;
       case ActiveFilter.unread:
