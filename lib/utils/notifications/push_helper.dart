@@ -12,6 +12,7 @@ import 'package:collection/collection.dart';
 import 'package:fluffychat/config/app_config.dart';
 import 'package:fluffychat/config/setting_keys.dart';
 import 'package:fluffychat/l10n/l10n.dart';
+import 'package:fluffychat/utils/device_report.dart';
 import 'package:fluffychat/utils/client_manager.dart';
 import 'package:fluffychat/utils/matrix_live_kit_calls/matrix_live_kit_call.dart';
 import 'package:fluffychat/utils/matrix_sdk_extensions/matrix_locals.dart';
@@ -43,6 +44,8 @@ Future<void> pushHelper(
   required FlutterLocalNotificationsPlugin flutterLocalNotificationsPlugin,
 }) async {
   l10n ??= await lookupL10n(PlatformDispatcher.instance.locale);
+  // АлХиТех: для технического отчёта — когда телефон получил последний пуш.
+  await DeviceReport.markPushReceived();
 
   try {
     await _pushLock.synchronized(
@@ -55,6 +58,9 @@ Future<void> pushHelper(
       ).timeout(const Duration(seconds: 30)),
     );
   } catch (e, s) {
+    if (e is TimeoutException || e is IOException) {
+      await DeviceReport.logError('push', e);
+    }
     if (e.toString() == 'Exception: Client is not logged in.') {
       Logs().w('Ignore push notification, when not logged in', e);
       return;

@@ -1,9 +1,13 @@
 // АлХиТех: «Настройки → Звонки». Помогает включить разрешения, без которых
 // входящий звонок не будит заблокированный телефон (макет «Входящий звонок», экран 5).
 
+import 'dart:convert';
+
 import 'package:fluffychat/config/setting_keys.dart';
 import 'package:fluffychat/utils/android_system.dart';
+import 'package:fluffychat/utils/device_report.dart';
 import 'package:fluffychat/utils/platform_infos.dart';
+import 'package:fluffychat/widgets/matrix.dart';
 import 'package:flutter_callkit_incoming/entities/entities.dart';
 import 'package:flutter_callkit_incoming/flutter_callkit_incoming.dart';
 import 'package:flutter_local_notifications/flutter_local_notifications.dart';
@@ -105,14 +109,9 @@ class _SettingsCallsState extends State<SettingsCalls>
     return Scaffold(
       appBar: AppBar(title: const Text('Звонки')),
       body: !PlatformInfos.isAndroid
-          ? const Center(
-              child: Padding(
-                padding: EdgeInsets.all(24),
-                child: Text(
-                  'Эти настройки нужны только на Android.',
-                  textAlign: TextAlign.center,
-                ),
-              ),
+          ? ListView(
+              padding: const EdgeInsets.all(16),
+              children: const [_ReportSection()],
             )
           : ListView(
               padding: const EdgeInsets.all(16),
@@ -201,6 +200,8 @@ class _SettingsCallsState extends State<SettingsCalls>
                   textAlign: TextAlign.center,
                   style: theme.textTheme.bodySmall,
                 ),
+                const SizedBox(height: 24),
+                const _ReportSection(),
               ],
             ),
     );
@@ -265,6 +266,122 @@ class _PermissionTile extends StatelessWidget {
                 child: const Text('Включить'),
               ),
             ],
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+/// Технический отчёт: посмотреть и отправить администратору.
+class _ReportSection extends StatefulWidget {
+  const _ReportSection();
+
+  @override
+  State<_ReportSection> createState() => _ReportSectionState();
+}
+
+class _ReportSectionState extends State<_ReportSection> {
+  bool _busy = false;
+  bool _auto = true;
+
+  @override
+  void initState() {
+    super.initState();
+    DeviceReport.isAutoEnabled().then((on) {
+      if (mounted) setState(() => _auto = on);
+    });
+  }
+
+  Future<void> _setAuto(bool on) async {
+    setState(() => _auto = on);
+    await DeviceReport.setAutoEnabled(on);
+  }
+
+  Future<void> _show() async {
+    final client = Matrix.of(context).client;
+    setState(() => _busy = true);
+    final report = await DeviceReport.collect(client);
+    if (!mounted) return;
+    setState(() => _busy = false);
+    await showDialog<void>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: const Text('Что отправляется'),
+        content: SizedBox(
+          width: 480,
+          child: SingleChildScrollView(
+            child: SelectableText(
+              const JsonEncoder.withIndent('  ').convert(report),
+              style: const TextStyle(fontFamily: 'monospace', fontSize: 12),
+            ),
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(context).pop(),
+            child: const Text('Закрыть'),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Future<void> _send() async {
+    final client = Matrix.of(context).client;
+    setState(() => _busy = true);
+    final ok = await DeviceReport.send(client, reason: 'manual');
+    if (!mounted) return;
+    setState(() => _busy = false);
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text(
+          ok
+              ? 'Отчёт отправлен администратору.'
+              : 'Не удалось отправить отчёт. Проверьте интернет.',
+        ),
+      ),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Card(
+      child: Padding(
+        padding: const EdgeInsets.all(16),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            SwitchListTile(
+              contentPadding: EdgeInsets.zero,
+              value: _auto,
+              onChanged: _setAuto,
+              title: const Text('Отправлять технический отчёт'),
+              subtitle: const Text(
+                'Модель устройства, версия приложения, разрешения и последние '
+                'ошибки звонков и уведомлений. Помогает администратору '
+                'настроить чат под ваш телефон. Переписка, контакты и '
+                'местоположение не отправляются.',
+              ),
+            ),
+            const SizedBox(height: 8),
+            Row(
+              children: [
+                Expanded(
+                  child: OutlinedButton(
+                    onPressed: _busy ? null : _show,
+                    child: const Text('Что отправляется'),
+                  ),
+                ),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: FilledButton(
+                    onPressed: _busy ? null : _send,
+                    child: const Text('Отправить сейчас'),
+                  ),
+                ),
+              ],
+            ),
           ],
         ),
       ),

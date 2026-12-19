@@ -19,6 +19,7 @@ import 'package:fluffychat/utils/error_reporter.dart';
 import 'package:fluffychat/utils/localized_exception_extension.dart';
 import 'package:fluffychat/utils/matrix_sdk_extensions/matrix_locals.dart';
 import 'package:fluffychat/utils/android_system.dart';
+import 'package:fluffychat/utils/device_report.dart';
 import 'package:fluffychat/utils/app_update_checker.dart';
 import 'package:fluffychat/utils/platform_infos.dart';
 import 'package:fluffychat/utils/show_scaffold_dialog.dart';
@@ -988,6 +989,25 @@ class ChatListController extends State<ChatList>
 
   bool waitForFirstSync = false;
 
+  // АлХиТех: в личных чатах сразу подгружаем имя собеседника. Без этого
+  // до открытия чата в списке виден логин (Otobek3), а не имя (Отобек):
+  // сервер присылает данные участников только по запросу.
+  Future<void> _loadDirectChatNames(Client client) async {
+    var changed = false;
+    for (final room in client.rooms.toList()) {
+      final partnerId = room.directChatMatrixID;
+      if (partnerId == null || !partnerId.isValidMatrixIdStrict()) continue;
+      if (room.getState(EventTypes.RoomMember, partnerId) != null) continue;
+      try {
+        final user = await room.requestUser(partnerId, ignoreErrors: true);
+        if (user != null) changed = true;
+      } catch (e, s) {
+        Logs().w('Unable to load direct chat partner $partnerId', e, s);
+      }
+    }
+    if (changed && mounted) setState(() {});
+  }
+
   Future<void> _waitForFirstSync() async {
     final router = GoRouter.of(context);
     final client = Matrix.of(context).client;
@@ -1008,6 +1028,9 @@ class ChatListController extends State<ChatList>
     setState(() {
       waitForFirstSync = true;
     });
+    _loadDirectChatNames(client);
+    // АлХиТех: технический отчёт устройства (новая версия или раз в 3 дня).
+    DeviceReport.sendOnStartIfNeeded(client);
 
     if (client.userDeviceKeys[client.userID!]?.deviceKeys.values.any(
           (device) => !device.verified && !device.blocked,

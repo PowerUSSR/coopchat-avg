@@ -52,6 +52,22 @@ class MainActivity : FlutterFragmentActivity() {
                             startActivity(intent)
                             result.success(null)
                         }
+                        "isPackageInstalled" -> {
+                            val pkg = call.arguments as? String ?: ""
+                            val installed = try {
+                                packageManager.getPackageInfo(pkg, 0)
+                                true
+                            } catch (e: Exception) {
+                                false
+                            }
+                            result.success(installed)
+                        }
+                        "launchPackage" -> {
+                            val pkg = call.arguments as? String ?: ""
+                            val intent = packageManager.getLaunchIntentForPackage(pkg)
+                            if (intent != null) startActivity(intent)
+                            result.success(intent != null)
+                        }
                         else -> result.notImplemented()
                     }
                 } catch (e: Exception) {

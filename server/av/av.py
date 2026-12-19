@@ -8,6 +8,14 @@ POST /share  {"group": true|false} -> {"allowed": bool, "active": N, "limit": 3}
      (не больше 3 показов экрана на весь сервер в звонках от 3 человек
       и не больше 3 — в звонках 1 на 1)
 
+POST /report {...технический отчёт телефона/ПК...} -> {"ok": true}
+     (модель, версия приложения, разрешения, последние ошибки — без переписки)
+     просмотр на сервере: docker exec alchetech-av python /app/av.py report [логин]
+
+POST /store-report {...отчёт магазина «АлХиТех Приложения»...} -> {"ok": true}
+     заголовок X-Store-Key: alchetech-store-v1 (магазин работает без входа в чат)
+     в таблице такие строки видны с логином «магазин»
+
 POST /check  {"sha256": ["<64 hex>", ...]}
      заголовок Authorization: Bearer <токен пользователя Matrix>
   -> {"malicious": {"<sha256>": "<название угрозы>"}}
@@ -43,6 +51,9 @@ LK_SECRET = os.environ.get("LK_SECRET", "").strip()
 SHARE_LIMIT_GROUP = int(os.environ.get("SHARE_LIMIT_GROUP", "3"))  # звонки от 3 человек
 SHARE_LIMIT_PAIR = int(os.environ.get("SHARE_LIMIT_PAIR", "3"))    # звонки 1 на 1
 HEX64 = re.compile(r"^[0-9a-f]{64}$")
+REPORTS = os.environ.get("REPORTS", "/data/reports")
+STORE_KEY = os.environ.get("STORE_KEY", "alchetech-store-v1")
+MAX_REPORT = 32 * 1024
 
 _lock = threading.Lock()
 _tokens = {}      # токен -> (время, ок)
@@ -75,25 +86,112 @@ def load_blocklist():
     return data
 
 
-def token_ok(token):
+def token_user(token):
+    """Логин Matrix владельца токена (кэш 10 минут) или None."""
     now = time.time()
     with _lock:
         hit = _tokens.get(token)
         if hit and now - hit[0] < 600:
             return hit[1]
-    ok = False
+    user = None
     try:
         req = urllib.request.Request(WHOAMI_URL, headers={"Authorization": "Bearer " + token,
                                                           "User-Agent": UA})
         with urllib.request.urlopen(req, timeout=5) as r:
-            ok = r.status == 200 and "user_id" in json.loads(r.read())
+            if r.status == 200:
+                user = json.loads(r.read()).get("user_id")
     except Exception:
-        ok = False
+        user = None
     with _lock:
-        _tokens[token] = (now, ok)
+        _tokens[token] = (now, user)
         if len(_tokens) > 5000:
             _tokens.clear()
-    return ok
+    return user
+
+
+def token_ok(token):
+    return token_user(token) is not None
+
+
+def _safe_name(user):
+    return re.sub(r"[^A-Za-z0-9._=-]", "_", user.lstrip("@").split(":")[0])[:64] or "unknown"
+
+
+def save_report(user, report):
+    os.makedirs(REPORTS, exist_ok=True)
+    report = dict(report)
+    report["user"] = user
+    report["received"] = time.strftime("%Y-%m-%d %H:%M:%S")
+    dev = str(report.get("deviceId") or "device")[:40]
+    name = "%s__%s.json" % (_safe_name(user), re.sub(r"[^A-Za-z0-9_-]", "_", dev))
+    tmp = os.path.join(REPORTS, name + ".tmp")
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump(report, f, ensure_ascii=False, indent=1)
+    os.replace(tmp, os.path.join(REPORTS, name))
+    hist = os.path.join(REPORTS, "history.jsonl")
+    if os.path.exists(hist) and os.path.getsize(hist) > 5 * 1024 * 1024:
+        os.replace(hist, hist + ".old")
+    with open(hist, "a", encoding="utf-8") as f:
+        f.write(json.dumps(report, ensure_ascii=False) + "\n")
+
+
+def _yn(v):
+    return "да" if v is True else ("НЕТ" if v is False else "?")
+
+
+def print_reports(who=None):
+    """Таблица по всем устройствам или полный отчёт по одному логину."""
+    if not os.path.isdir(REPORTS):
+        print("Отчётов пока нет.")
+        return
+    files = sorted(f for f in os.listdir(REPORTS) if f.endswith(".json"))
+    rows = []
+    for f in files:
+        try:
+            with open(os.path.join(REPORTS, f), encoding="utf-8") as fh:
+                rows.append(json.load(fh))
+        except Exception:
+            continue
+    if who:
+        who = who.lstrip("@").split(":")[0].lower()
+        rows = [r for r in rows if _safe_name(r.get("user", "")).lower() == who]
+        if not rows:
+            print("Нет отчётов для", who)
+        for r in rows:
+            print(json.dumps(r, ensure_ascii=False, indent=2))
+            print()
+        return
+    print("%-14s %-30s %-12s %-7s %-6s %-9s %-6s %-17s %s" % (
+        "логин", "устройство", "система", "сборка", "уведом", "весьэкран", "фон", "последний пуш", "ошибок"))
+    for r in rows:
+        d = r.get("device", {}) or {}
+        p = r.get("permissions", {}) or {}
+        push = r.get("lastPush", {}) or {}
+        if r.get("source") == "store":
+            inst = r.get("installed", {}) or {}
+            print("%-14s %-30s %-12s %-7s %-6s %-9s %-6s %-17s %s" % (
+                "магазин",
+                ("%s %s" % (d.get("manufacturer", ""), d.get("model", ""))).strip()[:30],
+                str(d.get("os", ""))[:12],
+                str(inst.get("ru.alchetech.chat", "—"))[:7],
+                _yn(p.get("notifications")),
+                "уст:" + _yn(p.get("installApps")),
+                _yn(p.get("battery")),
+                str(r.get("lastCheck") or "—")[:17],
+                len(r.get("errors", []) or [])))
+            continue
+        print("%-14s %-30s %-12s %-7s %-6s %-9s %-6s %-17s %s" % (
+            _safe_name(r.get("user", ""))[:14],
+            ("%s %s" % (d.get("manufacturer", ""), d.get("model", ""))).strip()[:30],
+            str(d.get("os", ""))[:12],
+            str((r.get("app", {}) or {}).get("build", ""))[:7],
+            _yn(p.get("notifications")),
+            _yn(p.get("fullScreen")),
+            _yn(p.get("battery")),
+            str(push.get("at", "—"))[:17],
+            len(r.get("errors", []) or [])))
+    print()
+    print("Подробно по одному: docker exec alchetech-av python /app/av.py report <логин>")
 
 
 def rate_ok(token):
@@ -224,16 +322,22 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_POST(self):
         path = self.path.rstrip("/")
-        if path not in ("/check", "/av/v1/check", "/share", "/av/v1/share"):
+        if path in ("/store-report", "/av/v1/store-report"):
+            return self.store_report()
+        if path not in ("/check", "/av/v1/check", "/share", "/av/v1/share",
+                        "/report", "/av/v1/report"):
             return self._send(404, {"error": "not found"})
         auth = self.headers.get("Authorization", "")
         token = auth[7:].strip() if auth.startswith("Bearer ") else ""
-        if not token or not token_ok(token):
+        user = token_user(token) if token else None
+        if not user:
             return self._send(401, {"error": "unauthorized"})
         if not rate_ok(token):
             return self._send(429, {"error": "too many requests"})
         if path.endswith("/share"):
             return self.share()
+        if path.endswith("/report"):
+            return self.report(user)
         try:
             n = min(int(self.headers.get("Content-Length", "0")), 8192)
             hashes = json.loads(self.rfile.read(n)).get("sha256", [])
@@ -271,11 +375,64 @@ class Handler(BaseHTTPRequestHandler):
             log("screen share denied:", "group" if group else "pair", active, "/", limit)
         self._send(200, {"allowed": allowed, "active": active, "limit": limit})
 
+    def report(self, user):
+        """Технический отчёт устройства: сохраняем последний по каждому устройству."""
+        try:
+            n = int(self.headers.get("Content-Length", "0"))
+            if n <= 0 or n > MAX_REPORT:
+                return self._send(413, {"error": "too large"})
+            data = json.loads(self.rfile.read(n))
+            if not isinstance(data, dict):
+                raise ValueError("not an object")
+        except Exception:
+            return self._send(400, {"error": "bad request"})
+        try:
+            save_report(user, data)
+        except Exception as e:
+            log("report save error:", e)
+            return self._send(500, {"error": "save failed"})
+        d = data.get("device", {}) or {}
+        log("report:", user, d.get("manufacturer", ""), d.get("model", ""),
+            "reason=%s" % data.get("reason", ""))
+        self._send(200, {"ok": True})
+
+    def store_report(self):
+        """Отчёт магазина: без токена чата, по общему ключу магазина."""
+        if self.headers.get("X-Store-Key", "") != STORE_KEY:
+            return self._send(401, {"error": "unauthorized"})
+        try:
+            n = int(self.headers.get("Content-Length", "0"))
+            if n <= 0 or n > MAX_REPORT:
+                return self._send(413, {"error": "too large"})
+            data = json.loads(self.rfile.read(n))
+            if not isinstance(data, dict):
+                raise ValueError("not an object")
+        except Exception:
+            return self._send(400, {"error": "bad request"})
+        dev = re.sub(r"[^A-Za-z0-9_-]", "_", str(data.get("deviceId") or "device"))[:40]
+        if not rate_ok("store:" + dev):
+            return self._send(429, {"error": "too many requests"})
+        data["source"] = "store"
+        data["deviceId"] = dev
+        try:
+            save_report("store", data)
+        except Exception as e:
+            log("store report save error:", e)
+            return self._send(500, {"error": "save failed"})
+        d = data.get("device", {}) or {}
+        log("store report:", d.get("manufacturer", ""), d.get("model", ""),
+            "reason=%s" % data.get("reason", ""))
+        self._send(200, {"ok": True})
+
     def log_message(self, fmt, *args):
         pass
 
 
 if __name__ == "__main__":
+    import sys
+    if len(sys.argv) > 1 and sys.argv[1] == "report":
+        print_reports(sys.argv[2] if len(sys.argv) > 2 else None)
+        sys.exit(0)
     log("alchetech-av on port", PORT, "| MalwareBazaar:", bool(MB_AUTH_KEY),
         "| blocklist:", len(load_blocklist()),
         "| share limit:", bool(LK_KEY and LK_SECRET), SHARE_LIMIT_GROUP, SHARE_LIMIT_PAIR)

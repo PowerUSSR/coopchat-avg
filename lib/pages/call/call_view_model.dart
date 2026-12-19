@@ -10,6 +10,7 @@ import 'dart:math';
 import 'package:collection/collection.dart';
 import 'package:fluffychat/l10n/l10n.dart';
 import 'package:fluffychat/utils/android_system.dart';
+import 'package:fluffychat/utils/device_report.dart';
 import 'package:fluffychat/utils/error_reporter.dart';
 import 'package:fluffychat/utils/matrix_live_kit_calls/call_keys_event_content.dart';
 import 'package:fluffychat/utils/matrix_live_kit_calls/matrix_live_kit_call.dart';
@@ -345,6 +346,7 @@ class CallViewModel extends ValueNotifier<CallViewModelState> {
   bool _answerVoiceOnly = false;
 
   Future<void> connect() async {
+    final connectWatch = Stopwatch()..start();
     try {
       value.isLoading = true;
       notifyListeners();
@@ -442,8 +444,11 @@ class CallViewModel extends ValueNotifier<CallViewModelState> {
       }
 
       notifyListeners();
+      // АлХиТех: сколько заняло соединение звонка (для технического отчёта).
+      DeviceReport.logMetric('callConnectMs', connectWatch.elapsedMilliseconds);
     } catch (e, s) {
       Logs().e('Error while connecting', e, s);
+      DeviceReport.logError('call', e, client: room.client);
       value.error = e;
       // Camera or microphone permission denied by the user.
       if (e is String && e.contains('NotAllowedError')) return;

@@ -41,6 +41,31 @@ abstract class AndroidSystem {
     }
   }
 
+  /// Магазин программ компании «АлХиТех Приложения».
+  static const String storePackage = 'ru.alchetech.store';
+
+  static Future<bool> isPackageInstalled(String package) async {
+    if (!PlatformInfos.isAndroid) return false;
+    try {
+      return await _channel.invokeMethod<bool>('isPackageInstalled', package) ??
+          false;
+    } catch (e) {
+      Logs().w('isPackageInstalled failed', e);
+      return false;
+    }
+  }
+
+  static Future<bool> launchPackage(String package) async {
+    if (!PlatformInfos.isAndroid) return false;
+    try {
+      return await _channel.invokeMethod<bool>('launchPackage', package) ??
+          false;
+    } catch (e) {
+      Logs().w('launchPackage failed', e);
+      return false;
+    }
+  }
+
   static Future<void> openNotificationSettings() async {
     if (!PlatformInfos.isAndroid) return;
     try {
