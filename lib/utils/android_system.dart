@@ -75,6 +75,18 @@ abstract class AndroidSystem {
     }
   }
 
+  /// Снимок звуковой системы: режим, куда идёт звук, громкости.
+  static Future<Map<String, Object?>> audioState() async {
+    if (!PlatformInfos.isAndroid) return const {};
+    try {
+      return await _channel.invokeMapMethod<String, Object?>('audioState') ??
+          const {};
+    } catch (e) {
+      Logs().w('audioState failed', e);
+      return const {};
+    }
+  }
+
   /// Уход со звонка к перепискам: на заблокированном телефоне окно чата
   /// пропадает с экрана блокировки, и Android просит пароль.
   static Future<void> leaveLockScreen() async {

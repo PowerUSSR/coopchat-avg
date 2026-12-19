@@ -756,14 +756,38 @@ class CallViewModel extends ValueNotifier<CallViewModelState> {
     notifyListeners();
     // force: на части телефонов без него звук остаётся в динамике у уха.
     await lk.AudioManager.instance.setSpeakerOutputPreferred(on, force: on);
-    // Второй путь, напрямую через Android. Возвращает, получилось ли:
-    // если нет, это видно в техническом отчёте.
-    final applied = await AndroidSystem.setSpeaker(on);
+    // Второй путь, напрямую через Android.
+    var applied = await AndroidSystem.setSpeaker(on);
     if (applied == false) {
       DeviceReport.logError('speaker', 'Не удалось переключить динамик на $on');
     }
+    // Библиотека звонка может перехватить управление звуком уже после нас,
+    // поэтому через полсекунды проверяем, куда звук ушёл на самом деле,
+    // и при расхождении пробуем ещё раз.
+    await Future.delayed(const Duration(milliseconds: 500));
+    var state = await AndroidSystem.audioState();
+    if (_speakerMismatch(state, on)) {
+      applied = await AndroidSystem.setSpeaker(on);
+      await Future.delayed(const Duration(milliseconds: 500));
+      state = await AndroidSystem.audioState();
+    }
+    DeviceReport.logAudio({
+      ...state,
+      'wanted': on ? 'громкий динамик' : 'динамик у уха',
+      'applied': applied,
+      'livekitPrefersSpeaker':
+          lk.AudioManager.instance.isSpeakerOutputPreferred,
+    });
     _updateProximity();
     notifyListeners();
+  }
+
+  /// Звук ушёл не туда, куда просили.
+  bool _speakerMismatch(Map<String, Object?> state, bool wantSpeaker) {
+    final device = state['device'];
+    if (device is! String) return false;
+    final isSpeaker = device == 'громкий динамик';
+    return isSpeaker != wantSpeaker;
   }
 
   /// АлХиТех: экран гаснет у уха — только в голосовом разговоре без громкой

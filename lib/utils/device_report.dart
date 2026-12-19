@@ -28,6 +28,7 @@ abstract class DeviceReport {
   static const _pushKey = 'ru.alchetech.report.last_push';
   static const _pushCountKey = 'ru.alchetech.report.push_count';
   static const _metricsKey = 'ru.alchetech.report.metrics';
+  static const _audioKey = 'ru.alchetech.report.audio';
   static const _sentBuildKey = 'ru.alchetech.report.sent_build';
   static const _lastSentKey = 'ru.alchetech.report.last_sent';
   static const _lastErrorSentKey = 'ru.alchetech.report.last_error_sent';
@@ -98,6 +99,19 @@ abstract class DeviceReport {
   }
 
   /// Запоминает числовую метрику, например время соединения звонка.
+  /// АлХиТех: снимок звуковой системы после нажатия «Динамик».
+  static Future<void> logAudio(Map<String, Object?> state) async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setString(
+        _audioKey,
+        jsonEncode({'at': _now(), ...state}),
+      );
+    } catch (e) {
+      Logs().w('DeviceReport.logAudio failed', e);
+    }
+  }
+
   static Future<void> logMetric(String name, num value) async {
     try {
       final prefs = await SharedPreferences.getInstance();
@@ -176,6 +190,8 @@ abstract class DeviceReport {
     report['pushCount'] = prefs.getInt(_pushCountKey) ?? 0;
     final metrics = prefs.getString(_metricsKey);
     report['metrics'] = metrics == null ? null : jsonDecode(metrics);
+    final audio = prefs.getString(_audioKey);
+    report['audio'] = audio == null ? null : jsonDecode(audio);
     report['errors'] = _readList(prefs, _errorsKey);
     report['collectedAt'] = _now();
     return report;

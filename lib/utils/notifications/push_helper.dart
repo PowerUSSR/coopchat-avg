@@ -550,43 +550,54 @@ Future<void> _showIncomingCall(Event event, L10n l10n) async {
   final timeoutDateTime = DateTime.now().add(timeout);
   await FlutterCallkitIncoming.showCallkitIncoming(params);
 
-  // АлХиТех: пока телефон звонит, следим, не положили ли трубку. Связь на
-  // телефоне может пропасть, поэтому ошибка сети больше не обрывает мелодию,
-  // а звонок завершаем только когда сервер дважды подряд подтвердил, что
-  // звонка больше нет. Раньше одна осечка связи глушила звук.
-  var endedConfirmations = 0;
-  while (DateTime.now().isBefore(timeoutDateTime)) {
-    try {
-      await event.room.client.oneShotSync();
-    } catch (e) {
-      Logs().w('Unable to check the call while ringing', e);
-      await Future.delayed(const Duration(seconds: 2));
-      continue;
-    }
-    if (!event.room.hasActiveMatrixRtcCall) {
-      endedConfirmations++;
-      if (endedConfirmations >= 2) {
-        Logs().i('The other party has ended the call');
+  // АлХиТех: пока телефон звонит, держим фоновую службу включённой. Иначе на
+  // телефонах с жёсткой экономией (TECNO, Huawei) Android выгружает процесс
+  // сразу после показа звонка: мелодия обрывается на первом сигнале, а то,
+  // что звонящий положил трубку, становится некому заметить.
+  await ForegroundServices.startService('incoming_call');
+  try {
+    // АлХиТех: пока телефон звонит, следим, не положили ли трубку. Связь на
+    // телефоне может пропасть, поэтому ошибка сети больше не обрывает мелодию,
+    // а звонок завершаем только когда сервер дважды подряд подтвердил, что
+    // звонка больше нет. Раньше одна осечка связи глушила звук.
+    var endedConfirmations = 0;
+    while (DateTime.now().isBefore(timeoutDateTime)) {
+      try {
+        await event.room.client
+            .oneShotSync()
+            .timeout(const Duration(seconds: 25));
+      } catch (e) {
+        Logs().w('Unable to check the call while ringing', e);
+        await Future.delayed(const Duration(seconds: 2));
+        continue;
+      }
+      if (!event.room.hasActiveMatrixRtcCall) {
+        endedConfirmations++;
+        if (endedConfirmations >= 2) {
+          Logs().i('The other party has ended the call');
+          await FlutterCallkitIncoming.endCall(params.id);
+          break;
+        }
+        await Future.delayed(const Duration(seconds: 2));
+        continue;
+      }
+      endedConfirmations = 0;
+      if (event.room.ownMatrixRtcMembership != null) {
+        Logs().d('User has joined the call.');
+        break;
+      }
+      if (event.room.getActiveMatrixRtcMembers().any(
+        (member) =>
+            member.senderId == event.room.client.userID! &&
+            member.deviceId != event.room.client.deviceID!,
+      )) {
+        Logs().i('User has accepted the call on a different device');
         await FlutterCallkitIncoming.endCall(params.id);
         break;
       }
-      await Future.delayed(const Duration(seconds: 2));
-      continue;
     }
-    endedConfirmations = 0;
-    if (event.room.ownMatrixRtcMembership != null) {
-      Logs().d('User has joined the call.');
-      break;
-    }
-    if (event.room.getActiveMatrixRtcMembers().any(
-      (member) =>
-          member.senderId == event.room.client.userID! &&
-          member.deviceId != event.room.client.deviceID!,
-    )) {
-      Logs().i('User has accepted the call on a different device');
-      await FlutterCallkitIncoming.endCall(params.id);
-      break;
-    }
+  } finally {
+    await ForegroundServices.stopService('incoming_call');
   }
 }
 

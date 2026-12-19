@@ -84,6 +84,56 @@ class MainActivity : FlutterFragmentActivity() {
         }
     }
 
+    // АлХиТех: что сейчас на самом деле со звуком. Нужно, чтобы понять,
+    // почему на части телефонов громкая связь не включается.
+    private fun audioState(): Map<String, Any?> {
+        val am = getSystemService(Context.AUDIO_SERVICE) as android.media.AudioManager
+        val out = HashMap<String, Any?>()
+        try {
+            out["mode"] = when (am.mode) {
+                android.media.AudioManager.MODE_NORMAL -> "обычный"
+                android.media.AudioManager.MODE_RINGTONE -> "звонок"
+                android.media.AudioManager.MODE_IN_CALL -> "разговор"
+                android.media.AudioManager.MODE_IN_COMMUNICATION -> "разговор (интернет)"
+                else -> "код ${am.mode}"
+            }
+            @Suppress("DEPRECATION")
+            out["speakerphoneOn"] = am.isSpeakerphoneOn
+            out["ringerMode"] = when (am.ringerMode) {
+                android.media.AudioManager.RINGER_MODE_SILENT -> "без звука"
+                android.media.AudioManager.RINGER_MODE_VIBRATE -> "вибрация"
+                else -> "обычный"
+            }
+            out["volumeRing"] = am.getStreamVolume(android.media.AudioManager.STREAM_RING)
+            out["volumeRingMax"] = am.getStreamMaxVolume(android.media.AudioManager.STREAM_RING)
+            out["volumeCall"] = am.getStreamVolume(android.media.AudioManager.STREAM_VOICE_CALL)
+            out["volumeCallMax"] = am.getStreamMaxVolume(android.media.AudioManager.STREAM_VOICE_CALL)
+            out["bluetoothOn"] = am.isBluetoothScoOn
+            out["wiredHeadset"] = am.getDevices(android.media.AudioManager.GET_DEVICES_OUTPUTS).any {
+                it.type == android.media.AudioDeviceInfo.TYPE_WIRED_HEADSET ||
+                    it.type == android.media.AudioDeviceInfo.TYPE_WIRED_HEADPHONES
+            }
+            if (Build.VERSION.SDK_INT >= 31) {
+                out["device"] = deviceName(am.communicationDevice?.type)
+                out["available"] = am.availableCommunicationDevices.map { deviceName(it.type) }
+            }
+        } catch (e: Exception) {
+            out["error"] = e.toString()
+        }
+        return out
+    }
+
+    private fun deviceName(type: Int?): String = when (type) {
+        null -> "нет"
+        android.media.AudioDeviceInfo.TYPE_BUILTIN_SPEAKER -> "громкий динамик"
+        android.media.AudioDeviceInfo.TYPE_BUILTIN_EARPIECE -> "динамик у уха"
+        android.media.AudioDeviceInfo.TYPE_WIRED_HEADSET -> "проводная гарнитура"
+        android.media.AudioDeviceInfo.TYPE_WIRED_HEADPHONES -> "проводные наушники"
+        android.media.AudioDeviceInfo.TYPE_BLUETOOTH_SCO -> "Bluetooth-гарнитура"
+        android.media.AudioDeviceInfo.TYPE_BLE_HEADSET -> "Bluetooth-наушники"
+        else -> "тип $type"
+    }
+
     private fun keyguardLocked(): Boolean =
         (getSystemService(Context.KEYGUARD_SERVICE) as android.app.KeyguardManager).isKeyguardLocked
 
@@ -193,6 +243,7 @@ class MainActivity : FlutterFragmentActivity() {
                             setProximity(call.arguments as? Boolean ?: false)
                             result.success(null)
                         }
+                        "audioState" -> result.success(audioState())
                         "setSpeaker" -> {
                             result.success(setSpeaker(call.arguments as? Boolean ?: false))
                         }
