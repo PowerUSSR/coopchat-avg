@@ -745,13 +745,23 @@ class CallViewModel extends ValueNotifier<CallViewModelState> {
   }
 
   /// АлХиТех: кнопка «Динамик» как в WhatsApp.
-  bool get isSpeakerOn => lk.AudioManager.instance.isSpeakerOutputPreferred;
+  bool? _speakerOverride;
+
+  bool get isSpeakerOn =>
+      _speakerOverride ?? lk.AudioManager.instance.isSpeakerOutputPreferred;
 
   Future<void> toggleSpeaker() async {
     final on = !isSpeakerOn;
+    _speakerOverride = on;
+    notifyListeners();
     // force: на части телефонов без него звук остаётся в динамике у уха.
     await lk.AudioManager.instance.setSpeakerOutputPreferred(on, force: on);
-    await AndroidSystem.setSpeaker(on);
+    // Второй путь, напрямую через Android. Возвращает, получилось ли:
+    // если нет, это видно в техническом отчёте.
+    final applied = await AndroidSystem.setSpeaker(on);
+    if (applied == false) {
+      DeviceReport.logError('speaker', 'Не удалось переключить динамик на $on');
+    }
     _updateProximity();
     notifyListeners();
   }
@@ -770,6 +780,22 @@ class CallViewModel extends ValueNotifier<CallViewModelState> {
     if (on == _proximityOn) return;
     _proximityOn = on;
     AndroidSystem.setProximity(on);
+    // Пока экраном управляет датчик, нельзя держать экран принудительно
+    // включённым: иначе он не погаснет у уха. При видео и громкой связи
+    // держим включённым, как раньше — телефон в это время перед глазами.
+    _keepScreenOn(!on);
+  }
+
+  Future<void> _keepScreenOn(bool enable) async {
+    try {
+      if (enable) {
+        await WakelockPlus.enable();
+      } else {
+        await WakelockPlus.disable();
+      }
+    } catch (e) {
+      Logs().w('Wakelock unavailable', e);
+    }
   }
 
   bool _proximityOn = false;

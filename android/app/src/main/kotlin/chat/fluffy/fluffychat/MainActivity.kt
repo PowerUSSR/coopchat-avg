@@ -53,21 +53,34 @@ class MainActivity : FlutterFragmentActivity() {
     }
 
     // АлХиТех: громкая связь напрямую через Android (запасной путь к LiveKit).
-    private fun setSpeaker(on: Boolean) {
+    // Возвращает true, если система подтвердила переключение.
+    private fun setSpeaker(on: Boolean): Boolean {
         val am = getSystemService(Context.AUDIO_SERVICE) as android.media.AudioManager
-        if (Build.VERSION.SDK_INT >= 31) {
-            if (on) {
-                val speaker = am.availableCommunicationDevices.firstOrNull {
-                    it.type == android.media.AudioDeviceInfo.TYPE_BUILTIN_SPEAKER
-                }
-                if (speaker != null) am.setCommunicationDevice(speaker)
-            } else {
-                // Вернуть выбор системе: наушники или Bluetooth, иначе динамик у уха.
-                am.clearCommunicationDevice()
+        return try {
+            // Переключать звук разговора можно только в режиме разговора.
+            // LiveKit обычно ставит его сам, но на части телефонов опаздывает.
+            if (am.mode != android.media.AudioManager.MODE_IN_COMMUNICATION) {
+                am.mode = android.media.AudioManager.MODE_IN_COMMUNICATION
             }
-        } else {
-            @Suppress("DEPRECATION")
-            am.isSpeakerphoneOn = on
+            if (Build.VERSION.SDK_INT >= 31) {
+                if (on) {
+                    val speaker = am.availableCommunicationDevices.firstOrNull {
+                        it.type == android.media.AudioDeviceInfo.TYPE_BUILTIN_SPEAKER
+                    } ?: return false
+                    am.setCommunicationDevice(speaker)
+                } else {
+                    // Вернуть выбор системе: наушники или Bluetooth,
+                    // иначе динамик у уха.
+                    am.clearCommunicationDevice()
+                    true
+                }
+            } else {
+                @Suppress("DEPRECATION")
+                am.isSpeakerphoneOn = on
+                true
+            }
+        } catch (e: Exception) {
+            false
         }
     }
 
@@ -181,8 +194,7 @@ class MainActivity : FlutterFragmentActivity() {
                             result.success(null)
                         }
                         "setSpeaker" -> {
-                            setSpeaker(call.arguments as? Boolean ?: false)
-                            result.success(null)
+                            result.success(setSpeaker(call.arguments as? Boolean ?: false))
                         }
                         "overLock" -> result.success(overLockFlag && keyguardLocked())
                         "leaveLockScreen" -> {

@@ -194,7 +194,11 @@ Future<void> _tryPushHelper(
   if (event.type == RtcNotificationContent.eventType &&
       event.tryParseRtcNotificationContent()?.notificationType == .ring &&
       PlatformInfos.isMobile) {
-    _showIncomingCall(event, l10n);
+    // Ошибка здесь не должна валить фоновую задачу: вместе с ней
+    // оборвалась бы и мелодия звонка.
+    _showIncomingCall(event, l10n).catchError((Object e, StackTrace s) {
+      Logs().e('Unable to show incoming call', e, s);
+    });
     return;
   }
 
@@ -546,13 +550,30 @@ Future<void> _showIncomingCall(Event event, L10n l10n) async {
   final timeoutDateTime = DateTime.now().add(timeout);
   await FlutterCallkitIncoming.showCallkitIncoming(params);
 
+  // АлХиТех: пока телефон звонит, следим, не положили ли трубку. Связь на
+  // телефоне может пропасть, поэтому ошибка сети больше не обрывает мелодию,
+  // а звонок завершаем только когда сервер дважды подряд подтвердил, что
+  // звонка больше нет. Раньше одна осечка связи глушила звук.
+  var endedConfirmations = 0;
   while (DateTime.now().isBefore(timeoutDateTime)) {
-    await event.room.client.oneShotSync();
-    if (!event.room.hasActiveMatrixRtcCall) {
-      Logs().i('The other party has ended the call');
-      await FlutterCallkitIncoming.endCall(params.id);
-      break;
+    try {
+      await event.room.client.oneShotSync();
+    } catch (e) {
+      Logs().w('Unable to check the call while ringing', e);
+      await Future.delayed(const Duration(seconds: 2));
+      continue;
     }
+    if (!event.room.hasActiveMatrixRtcCall) {
+      endedConfirmations++;
+      if (endedConfirmations >= 2) {
+        Logs().i('The other party has ended the call');
+        await FlutterCallkitIncoming.endCall(params.id);
+        break;
+      }
+      await Future.delayed(const Duration(seconds: 2));
+      continue;
+    }
+    endedConfirmations = 0;
     if (event.room.ownMatrixRtcMembership != null) {
       Logs().d('User has joined the call.');
       break;

@@ -63,12 +63,15 @@ abstract class AndroidSystem {
   }
 
   /// Громкая связь напрямую через Android.
-  static Future<void> setSpeaker(bool on) async {
-    if (!PlatformInfos.isAndroid) return;
+  /// Возвращает true, если Android подтвердил переключение,
+  /// false — если отказал, null — если это не Android.
+  static Future<bool?> setSpeaker(bool on) async {
+    if (!PlatformInfos.isAndroid) return null;
     try {
-      await _channel.invokeMethod('setSpeaker', on);
+      return await _channel.invokeMethod<bool>('setSpeaker', on);
     } catch (e) {
       Logs().w('setSpeaker failed', e);
+      return false;
     }
   }
 
