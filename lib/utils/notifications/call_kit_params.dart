@@ -20,6 +20,16 @@ Future<CallKitParams> buildFluffyChatCallKitParams(
   Duration timeout = RtcNotificationContent.defaultLifetime,
 }) async {
   l10n ??= await lookupL10n(PlatformDispatcher.instance.locale);
+  // АлХиТех: в личном чате аватарка — это фото собеседника. Если его данные
+  // ещё не загружены, без этого на экране звонка была бы только буква.
+  final partner = room.directChatMatrixID;
+  if (partner != null && room.avatar == null) {
+    try {
+      await room
+          .requestUser(partner, ignoreErrors: true)
+          .timeout(const Duration(seconds: 3));
+    } catch (_) {}
+  }
   final avatarUrl = await room.avatar?.getThumbnailUri(
     room.client,
     width: notificationAvatarDimension,

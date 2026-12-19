@@ -34,6 +34,14 @@ class _IncomingCallDialogState extends State<IncomingCallDialog> {
   @override
   void initState() {
     _initAudioPlayer();
+    // АлХиТех: подгрузить фото собеседника, если его ещё нет в памяти.
+    final room = widget.event.room;
+    final partner = room.directChatMatrixID;
+    if (partner != null && room.avatar == null) {
+      room.requestUser(partner, ignoreErrors: true).then((_) {
+        if (mounted) setState(() {});
+      });
+    }
     _onSync = widget.event.room.client.onSync.stream.listen((_) {
       if (!mounted) return;
       if (!widget.event.room.hasActiveMatrixRtcCall) {

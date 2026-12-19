@@ -9,6 +9,7 @@ import 'dart:async';
 
 import 'package:collection/collection.dart';
 import 'package:cross_file/cross_file.dart';
+import 'package:fluffychat/utils/call_decline.dart';
 import 'package:fluffychat/config/app_config.dart';
 import 'package:fluffychat/config/themes.dart';
 import 'package:fluffychat/l10n/l10n.dart';
@@ -116,6 +117,16 @@ class ChatListController extends State<ChatList>
     switch (event) {
       case CallEventActionCallAccept():
         _joinCallWith(event.callKitParams);
+        break;
+      case CallEventActionCallDecline():
+        // АлХиТех: отклонили на экране звонка — сообщаем звонящему.
+        final declineRoomId = event.callKitParams.extra?.tryGet<String>(
+          'roomId',
+        );
+        final declineRoom = declineRoomId == null
+            ? null
+            : Matrix.of(context).client.getRoomById(declineRoomId);
+        if (declineRoom != null) CallDecline.send(declineRoom);
         break;
       case CallEventActionCallEnded():
         final roomId = event.callKitParams.extra?.tryGet<String>('roomId');
@@ -1030,7 +1041,12 @@ class ChatListController extends State<ChatList>
     });
     _loadDirectChatNames(client);
     // АлХиТех: технический отчёт устройства (новая версия или раз в 3 дня).
-    DeviceReport.sendOnStartIfNeeded(client);
+    // Через 3 минуты: сначала человек успевает ответить на вопросы
+    // о разрешениях, иначе в отчёт попадёт «НЕТ» до его ответа.
+    Future.delayed(
+      const Duration(minutes: 3),
+      () => DeviceReport.sendOnStartIfNeeded(client),
+    );
 
     if (client.userDeviceKeys[client.userID!]?.deviceKeys.values.any(
           (device) => !device.verified && !device.blocked,

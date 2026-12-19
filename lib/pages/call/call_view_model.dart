@@ -8,6 +8,7 @@ import 'dart:convert';
 import 'dart:math';
 
 import 'package:collection/collection.dart';
+import 'package:fluffychat/utils/call_decline.dart';
 import 'package:fluffychat/l10n/l10n.dart';
 import 'package:fluffychat/utils/android_system.dart';
 import 'package:fluffychat/utils/device_report.dart';
@@ -182,6 +183,7 @@ class CallViewModel extends ValueNotifier<CallViewModelState> {
     );
 
     await _safeWakelock(true);
+    _loadCallUsers();
     await lk.LiveKitClient.initialize();
 
     // kHKDF matches the key derivation used by element-web's LiveKit JS SDK
@@ -225,6 +227,7 @@ class CallViewModel extends ValueNotifier<CallViewModelState> {
           liveKitRoom.localParticipant?.identity) {
         return;
       }
+      _loadCallUsers();
       if (waitForOtherSide) {
         waitForOtherSide = false;
         await _audioPlayer.stop();
@@ -236,7 +239,20 @@ class CallViewModel extends ValueNotifier<CallViewModelState> {
       _playJoinSound();
     });
 
-    liveKitRoom.events.on<lk.ParticipantDisconnectedEvent>(_playLeaveSound);
+    liveKitRoom.events.on<lk.ParticipantDisconnectedEvent>((event) {
+      _playLeaveSound();
+      // АлХиТех: в звонке один на один собеседник положил трубку —
+      // завершаем звонок и у нас. В групповых звонках разговор продолжается.
+      if (_isOneToOne && liveKitRoom.remoteParticipants.isEmpty) {
+        Future.delayed(const Duration(milliseconds: 800), () {
+          if (value.room == liveKitRoom &&
+              liveKitRoom.remoteParticipants.isEmpty) {
+            remoteHungUp = true;
+            notifyListeners();
+          }
+        });
+      }
+    });
 
     liveKitRoom.events.on<lk.TrackE2EEStateEvent>((event) {
       if (event.state == .kOk || event.state == .kNew) {
@@ -345,6 +361,39 @@ class CallViewModel extends ValueNotifier<CallViewModelState> {
 
   bool _answerVoiceOnly = false;
 
+  /// АлХиТех: собеседник в звонке один на один положил трубку.
+  /// Страница звонка, увидев это, закрывает звонок и у нас.
+  bool remoteHungUp = false;
+
+  /// Собеседник отклонил звонок (до ответа).
+  bool remoteDeclined = false;
+  StreamSubscription? _declineSub;
+
+  /// Звонок один на один: личный чат или комната ровно из двух человек.
+  bool get _isOneToOne =>
+      room.isDirectChat ||
+      (room.summary.mJoinedMemberCount ?? 0) + (room.summary.mInvitedMemberCount ?? 0) <= 2;
+
+  /// АлХиТех: подгрузить имена и аватарки участников звонка с сервера,
+  /// иначе на плитках вместо фото только буква.
+  Future<void> _loadCallUsers() async {
+    final ids = <String>{
+      room.client.userID!,
+      for (final m in room.getActiveMatrixRtcMembers())
+        if (m.senderId != null) m.senderId!,
+      if (room.directChatMatrixID != null) room.directChatMatrixID!,
+    };
+    var changed = false;
+    for (final id in ids) {
+      if (room.unsafeGetUserFromMemoryOrFallback(id).avatarUrl != null) continue;
+      try {
+        await room.requestUser(id, ignoreErrors: true);
+        changed = true;
+      } catch (_) {}
+    }
+    if (changed) notifyListeners();
+  }
+
   Future<void> connect() async {
     final connectWatch = Stopwatch()..start();
     try {
@@ -435,6 +484,14 @@ class CallViewModel extends ValueNotifier<CallViewModelState> {
       if (playWaitingSound) {
         waitForOtherSide = true;
         _playWaitingSound();
+        // АлХиТех: собеседник нажал «Отклонить» — завершаем звонок сразу.
+        _declineSub ??= CallDecline.onDeclined(room).listen((_) {
+          if (!waitForOtherSide) return;
+          waitForOtherSide = false;
+          remoteDeclined = true;
+          remoteHungUp = true;
+          notifyListeners();
+        });
       } else {
         final callKitId = this.callKitId;
         if (callKitId != null) {
@@ -494,6 +551,7 @@ class CallViewModel extends ValueNotifier<CallViewModelState> {
   void dispose() {
     _onCallEncryptionKeysSub?.cancel();
     _onCallMembersChanged?.cancel();
+    _declineSub?.cancel();
     _resendCallMemberState?.cancel();
     timeline?.cancelSubscriptions();
     value.localVideoTrack?.dispose();

@@ -2,20 +2,64 @@
 // На других платформах все методы ничего не делают.
 
 import 'package:fluffychat/utils/platform_infos.dart';
+import 'package:flutter/widgets.dart';
 import 'package:flutter/services.dart';
 import 'package:matrix/matrix.dart';
 
 abstract class AndroidSystem {
   static const _channel = MethodChannel('ru.alchetech/system');
 
+  /// Состояние экрана блокировки для слоя звонка:
+  ///   true  — окно чата поверх блокировки, телефон заблокирован;
+  ///   false — телефон разблокирован, всё как обычно;
+  ///   null  — ещё неизвестно. Пока неизвестно, переписки СКРЫТЫ:
+  ///           при любом сомнении закрываем, а не показываем.
+  /// На Android начинаем с «неизвестно», пока система не ответит.
+  static final ValueNotifier<bool?> overLock = ValueNotifier(
+    PlatformInfos.isAndroid ? null : false,
+  );
+  static bool _listening = false;
+  static bool _callActive = false;
+
+  static Future<void> _queryLock() async {
+    try {
+      overLock.value = await _channel.invokeMethod<bool>('overLock') == true;
+    } catch (_) {
+      overLock.value = false;
+    }
+  }
+
+  static void listenLockState() {
+    if (_listening || !PlatformInfos.isAndroid) return;
+    _listening = true;
+    _channel.setMethodCallHandler((call) async {
+      if (call.method == 'overLock') overLock.value = call.arguments == true;
+      return null;
+    });
+    WidgetsBinding.instance.addObserver(_LockLifecycle());
+    _queryLock();
+  }
+
   /// Показывать окно приложения поверх экрана блокировки (только во время
   /// звонка, чтобы чаты не были видны без разблокировки).
   static Future<void> setShowWhenLocked(bool on) async {
     if (!PlatformInfos.isAndroid) return;
+    _callActive = on;
     try {
       await _channel.invokeMethod('setShowWhenLocked', on);
     } catch (e) {
       Logs().w('setShowWhenLocked failed', e);
+    }
+  }
+
+  /// Уход со звонка к перепискам: на заблокированном телефоне окно чата
+  /// пропадает с экрана блокировки, и Android просит пароль.
+  static Future<void> leaveLockScreen() async {
+    if (!PlatformInfos.isAndroid) return;
+    try {
+      await _channel.invokeMethod('leaveLockScreen');
+    } catch (e) {
+      Logs().w('leaveLockScreen failed', e);
     }
   }
 
@@ -72,6 +116,21 @@ abstract class AndroidSystem {
       await _channel.invokeMethod('openNotificationSettings');
     } catch (e) {
       Logs().w('openNotificationSettings failed', e);
+    }
+  }
+}
+
+/// Во время звонка: как только окно теряет фокус или уходит с экрана
+/// (погас экран, шторка, другое окно) — переписки сразу скрываются, ещё до
+/// того как экран погаснет. Обратно открываются только после ответа системы,
+/// что телефон разблокирован.
+class _LockLifecycle with WidgetsBindingObserver {
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed) {
+      AndroidSystem._queryLock();
+    } else if (AndroidSystem._callActive) {
+      AndroidSystem.overLock.value = null;
     }
   }
 }

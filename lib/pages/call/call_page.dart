@@ -6,6 +6,7 @@
 import 'dart:math';
 
 import 'package:collection/collection.dart';
+import 'package:fluffychat/utils/android_system.dart';
 import 'package:fluffychat/config/app_config.dart';
 import 'package:fluffychat/config/themes.dart';
 import 'package:fluffychat/l10n/l10n.dart';
@@ -36,6 +37,20 @@ class CallPage extends StatelessWidget {
     return ViewModelBuilder(
       create: () => CallViewModel(room: room),
       builder: (context, viewModel, _) {
+        // АлХиТех: собеседник положил трубку в звонке один на один.
+        if (viewModel.remoteHungUp) {
+          viewModel.remoteHungUp = false;
+          final declined = viewModel.remoteDeclined;
+          WidgetsBinding.instance.addPostFrameCallback((_) {
+            if (!context.mounted) return;
+            if (declined) {
+              ScaffoldMessenger.maybeOf(context)?.showSnackBar(
+                const SnackBar(content: Text('Собеседник отклонил звонок')),
+              );
+            }
+            viewModel.close(context);
+          });
+        }
         final liveKitRoom = viewModel.value.room;
         final localVideoTrack = viewModel.value.localVideoTrack;
         final localParticipant = liveKitRoom?.localParticipant;
@@ -81,13 +96,20 @@ class CallPage extends StatelessWidget {
                 backgroundColor: theme.colorScheme.surface.withAlpha(64),
                 centerTitle: true,
                 actions: [
-                  IconButton(
-                    icon: Icon(Icons.fullscreen_outlined),
-                    onPressed: () {
-                      Matrix.of(context).callPosition.value = mini
-                          ? .fullScreen
-                          : .top;
-                    },
+                  // АлХиТех: на заблокированном телефоне свернуть звонок к
+                  // перепискам нельзя — кнопка появится после разблокировки.
+                  ValueListenableBuilder<bool?>(
+                    valueListenable: AndroidSystem.overLock,
+                    builder: (context, locked, _) => locked != false
+                        ? const SizedBox.shrink()
+                        : IconButton(
+                            icon: Icon(Icons.fullscreen_outlined),
+                            onPressed: () {
+                              Matrix.of(context).callPosition.value = mini
+                                  ? .fullScreen
+                                  : .top;
+                            },
+                          ),
                   ),
                   if (localVideoTrack == null)
                     PopupMenuButton(

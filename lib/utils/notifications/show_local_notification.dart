@@ -3,6 +3,7 @@
 //
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
+import 'package:fluffychat/utils/call_decline.dart';
 import 'package:fluffychat/config/setting_keys.dart';
 import 'package:fluffychat/l10n/l10n.dart';
 import 'package:fluffychat/utils/client_download_content_extension.dart';
@@ -39,7 +40,11 @@ Future<void> showLocalNotification(
       barrierDismissible: false,
       builder: (_) => IncomingCallDialog(event: event),
     ).then((answer) {
-      if (answer == null || answer == IncomingCallAnswer.decline) return;
+      if (answer == IncomingCallAnswer.decline) {
+        CallDecline.send(event.room);
+        return;
+      }
+      if (answer == null) return;
       if (!dialogContext.mounted) return;
       setActiveClient(event.room.client);
       if (answer == IncomingCallAnswer.message) {

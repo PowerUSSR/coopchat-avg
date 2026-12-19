@@ -20,21 +20,128 @@ class MainActivity : FlutterFragmentActivity() {
         super.attachBaseContext(base)
     }
 
+    // АлХиТех: экран звонка поверх блокировки — как в Signal и Telegram.
+    // Телефон НЕ разблокируется: поверх блокировки разрешён только звонок.
+    // Dart получает "overLock" = (окно поверх блокировки И телефон заблокирован)
+    // и в это время показывает только экран звонка, без кнопки «свернуть»;
+    // если звонка нет — заглушку «Разблокируйте телефон» вместо переписок.
+    // Флаг снимается: звонок закончился, звонок не начался за 30 секунд.
+    private val lockHandler = android.os.Handler(android.os.Looper.getMainLooper())
+    private var callShownOverLock = false
+    private var overLockFlag = false
+    private var sysChannel: MethodChannel? = null
+
+    private fun keyguardLocked(): Boolean =
+        (getSystemService(Context.KEYGUARD_SERVICE) as android.app.KeyguardManager).isKeyguardLocked
+
+    private fun emitLockState() {
+        val over = overLockFlag && keyguardLocked()
+        try {
+            sysChannel?.invokeMethod("overLock", over)
+        } catch (_: Exception) {}
+    }
+
+    private fun setOverLock(on: Boolean) {
+        overLockFlag = on
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
+            setShowWhenLocked(on)
+            setTurnScreenOn(on)
+        }
+        emitLockState()
+    }
+
+    private val screenReceiver = object : android.content.BroadcastReceiver() {
+        override fun onReceive(context: Context?, intent: Intent?) {
+            if (intent?.action == Intent.ACTION_SCREEN_OFF) {
+                // Экран погас: считаем телефон заблокированным сразу, не ждём,
+                // пока блокировка сработает (у неё бывает задержка в секундах).
+                if (overLockFlag) {
+                    try {
+                        sysChannel?.invokeMethod("overLock", true)
+                    } catch (_: Exception) {}
+                }
+                return
+            }
+            // Экран включили или телефон разблокировали — пересчитать сразу.
+            emitLockState()
+        }
+    }
+
+    // Только нажатие «Принять» на звонке. «Перезвонить» из пропущенного
+    // и другие уведомления поверх блокировки ничего не открывают.
+    private fun isCallAccept(intent: Intent?): Boolean =
+        intent?.action?.contains("CALL_ACCEPT") == true
+
+    private fun showOverLockForCall(intent: Intent?) {
+        if (!isCallAccept(intent)) return
+        callShownOverLock = false
+        setOverLock(true)
+        lockHandler.removeCallbacksAndMessages(null)
+        lockHandler.postDelayed({
+            if (!callShownOverLock) setOverLock(false)
+        }, 30_000)
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        showOverLockForCall(intent)
+        super.onNewIntent(intent)
+    }
+
+    override fun onResume() {
+        super.onResume()
+        emitLockState()
+    }
+
+    override fun onDestroy() {
+        try {
+            unregisterReceiver(screenReceiver)
+        } catch (_: Exception) {}
+        super.onDestroy()
+    }
+
     // АлХиТех: системные настройки для звонков (экран блокировки, батарея, уведомления).
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         val eng = provideEngine(applicationContext)
-        MethodChannel(eng.dartExecutor.binaryMessenger, "ru.alchetech/system")
+        val channel = MethodChannel(eng.dartExecutor.binaryMessenger, "ru.alchetech/system")
+        sysChannel = channel
+        val screenFilter = android.content.IntentFilter().apply {
+            addAction(Intent.ACTION_USER_PRESENT)
+            addAction(Intent.ACTION_SCREEN_ON)
+            addAction(Intent.ACTION_SCREEN_OFF)
+        }
+        if (Build.VERSION.SDK_INT >= 33) {
+            registerReceiver(screenReceiver, screenFilter, Context.RECEIVER_NOT_EXPORTED)
+        } else {
+            registerReceiver(screenReceiver, screenFilter)
+        }
+        showOverLockForCall(intent)
+        channel
             .setMethodCallHandler { call, result ->
                 try {
                     when (call.method) {
                         "setShowWhenLocked" -> {
                             val on = call.arguments as? Boolean ?: false
-                            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
-                                setShowWhenLocked(on)
-                                setTurnScreenOn(on)
+                            callShownOverLock = on
+                            if (on) {
+                                // Звонок идёт: окно звонка можно показывать поверх
+                                // блокировки (как в Signal). Переписки при этом
+                                // закрывает сам Dart, пока телефон заблокирован.
+                                setOverLock(true)
+                            } else {
+                                lockHandler.removeCallbacksAndMessages(null)
+                                setOverLock(false)
                             }
                             result.success(null)
+                        }
+                        "overLock" -> result.success(overLockFlag && keyguardLocked())
+                        "leaveLockScreen" -> {
+                            // Разблокировать телефон: Android покажет ввод пароля.
+                            val km = getSystemService(Context.KEYGUARD_SERVICE) as android.app.KeyguardManager
+                            if (km.isKeyguardLocked && Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                                km.requestDismissKeyguard(this, null)
+                            }
+                            result.success(km.isKeyguardLocked)
                         }
                         "isIgnoringBatteryOptimizations" -> {
                             val pm = getSystemService(Context.POWER_SERVICE) as PowerManager
