@@ -31,6 +31,46 @@ class MainActivity : FlutterFragmentActivity() {
     private var overLockFlag = false
     private var sysChannel: MethodChannel? = null
 
+    // АлХиТех: датчик приближения — экран гаснет, когда телефон у уха.
+    private var proximityLock: PowerManager.WakeLock? = null
+
+    private fun setProximity(on: Boolean) {
+        try {
+            if (on) {
+                if (proximityLock == null) {
+                    val pm = getSystemService(Context.POWER_SERVICE) as PowerManager
+                    if (!pm.isWakeLockLevelSupported(PowerManager.PROXIMITY_SCREEN_OFF_WAKE_LOCK)) return
+                    proximityLock = pm.newWakeLock(
+                        PowerManager.PROXIMITY_SCREEN_OFF_WAKE_LOCK, "alchetech:call-proximity"
+                    )
+                }
+                // Не дольше 4 часов — страховка, если звонок оборвался без сигнала.
+                if (proximityLock?.isHeld != true) proximityLock?.acquire(4 * 60 * 60 * 1000L)
+            } else if (proximityLock?.isHeld == true) {
+                proximityLock?.release()
+            }
+        } catch (_: Exception) {}
+    }
+
+    // АлХиТех: громкая связь напрямую через Android (запасной путь к LiveKit).
+    private fun setSpeaker(on: Boolean) {
+        val am = getSystemService(Context.AUDIO_SERVICE) as android.media.AudioManager
+        if (Build.VERSION.SDK_INT >= 31) {
+            if (on) {
+                val speaker = am.availableCommunicationDevices.firstOrNull {
+                    it.type == android.media.AudioDeviceInfo.TYPE_BUILTIN_SPEAKER
+                }
+                if (speaker != null) am.setCommunicationDevice(speaker)
+            } else {
+                // Вернуть выбор системе: наушники или Bluetooth, иначе динамик у уха.
+                am.clearCommunicationDevice()
+            }
+        } else {
+            @Suppress("DEPRECATION")
+            am.isSpeakerphoneOn = on
+        }
+    }
+
     private fun keyguardLocked(): Boolean =
         (getSystemService(Context.KEYGUARD_SERVICE) as android.app.KeyguardManager).isKeyguardLocked
 
@@ -93,6 +133,7 @@ class MainActivity : FlutterFragmentActivity() {
     }
 
     override fun onDestroy() {
+        setProximity(false)
         try {
             unregisterReceiver(screenReceiver)
         } catch (_: Exception) {}
@@ -131,7 +172,16 @@ class MainActivity : FlutterFragmentActivity() {
                             } else {
                                 lockHandler.removeCallbacksAndMessages(null)
                                 setOverLock(false)
+                                setProximity(false)
                             }
+                            result.success(null)
+                        }
+                        "setProximity" -> {
+                            setProximity(call.arguments as? Boolean ?: false)
+                            result.success(null)
+                        }
+                        "setSpeaker" -> {
+                            setSpeaker(call.arguments as? Boolean ?: false)
                             result.success(null)
                         }
                         "overLock" -> result.success(overLockFlag && keyguardLocked())

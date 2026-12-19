@@ -90,8 +90,12 @@ class _IncomingCallDialogState extends State<IncomingCallDialog> {
   Widget build(BuildContext context) {
     final displayname = widget.event.room.getLocalizedDisplayname();
     final avatar = widget.event.room.avatar;
-    final isVideo = widget.event.content.tryGet<String>('m.call.intent') !=
-        MatrixRtcCallIntent.voice.name;
+    // АлХиТех: аудио или видео — из уведомления, а если там нет, из отметки
+    // звонящего «я в звонке».
+    final eventIntent = widget.event.content.tryGet<String>('m.call.intent');
+    final isVideo = eventIntent != null
+        ? eventIntent != MatrixRtcCallIntent.voice.name
+        : widget.event.room.activeMatrixRtcCallIntent != MatrixRtcCallIntent.voice;
     const background = Color(0xFF10301C);
     const chip = Color(0xFF1D4A2D);
     const soft = Color(0xFFCFE6D3);

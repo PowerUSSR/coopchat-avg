@@ -23,14 +23,25 @@ Future<CallKitParams> buildFluffyChatCallKitParams(
   // АлХиТех: в личном чате аватарка — это фото собеседника. Если его данные
   // ещё не загружены, без этого на экране звонка была бы только буква.
   final partner = room.directChatMatrixID;
-  if (partner != null && room.avatar == null) {
+  var avatarMxc = room.avatar;
+  if (partner != null && avatarMxc == null) {
     try {
-      await room
+      final user = await room
           .requestUser(partner, ignoreErrors: true)
           .timeout(const Duration(seconds: 3));
+      avatarMxc = user?.avatarUrl ?? room.avatar;
     } catch (_) {}
   }
-  final avatarUrl = await room.avatar?.getThumbnailUri(
+  if (partner != null && avatarMxc == null) {
+    // Запасной путь: фото из профиля собеседника напрямую с сервера.
+    try {
+      final profile = await room.client
+          .getProfileFromUserId(partner)
+          .timeout(const Duration(seconds: 3));
+      avatarMxc = profile.avatarUrl;
+    } catch (_) {}
+  }
+  final avatarUrl = await avatarMxc?.getThumbnailUri(
     room.client,
     width: notificationAvatarDimension,
     height: notificationAvatarDimension,

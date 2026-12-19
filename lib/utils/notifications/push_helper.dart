@@ -513,11 +513,26 @@ Future<void> _showIncomingCall(Event event, L10n l10n) async {
     );
     return;
   }
+  // АлХиТех: звонящий мог уже положить трубку, пока шло уведомление.
+  // Сверяемся с сервером и не начинаем звонить по законченному звонку.
+  try {
+    await event.room.client.oneShotSync().timeout(const Duration(seconds: 4));
+    if (!event.room.hasActiveMatrixRtcCall) {
+      Logs().i('Call has already ended. Do not ring.');
+      return;
+    }
+  } catch (e) {
+    Logs().w('Unable to verify the call before ringing', e);
+  }
+  // АлХиТех: аудио или видео. В самом уведомлении о звонке этого может не
+  // быть — тогда берём из отметки звонящего «я в звонке», иначе любой
+  // звонок показывался как видеозвонок.
   final intentStr = event.content.tryGet<String>('m.call.intent');
   final intent =
       MatrixRtcCallIntent.values.singleWhereOrNull(
         (i) => i.name == intentStr,
       ) ??
+      event.room.activeMatrixRtcCallIntent ??
       .video;
   final timeout =
       event.tryParseRtcNotificationContent()?.lifetime ??

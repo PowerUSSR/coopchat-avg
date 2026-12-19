@@ -52,6 +52,26 @@ abstract class AndroidSystem {
     }
   }
 
+  /// Датчик приближения: во время разговора экран гаснет у уха.
+  static Future<void> setProximity(bool on) async {
+    if (!PlatformInfos.isAndroid) return;
+    try {
+      await _channel.invokeMethod('setProximity', on);
+    } catch (e) {
+      Logs().w('setProximity failed', e);
+    }
+  }
+
+  /// Громкая связь напрямую через Android.
+  static Future<void> setSpeaker(bool on) async {
+    if (!PlatformInfos.isAndroid) return;
+    try {
+      await _channel.invokeMethod('setSpeaker', on);
+    } catch (e) {
+      Logs().w('setSpeaker failed', e);
+    }
+  }
+
   /// Уход со звонка к перепискам: на заблокированном телефоне окно чата
   /// пропадает с экрана блокировки, и Android просит пароль.
   static Future<void> leaveLockScreen() async {

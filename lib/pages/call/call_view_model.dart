@@ -270,6 +270,7 @@ class CallViewModel extends ValueNotifier<CallViewModelState> {
     });
 
     liveKitRoom.addListener(notifyListeners);
+    liveKitRoom.addListener(_updateProximity);
 
     if (room.isDirectChat && room.hasActiveMatrixRtcCall) {
       // АлХиТех: «Без видео» в окне входящего видеозвонка.
@@ -408,11 +409,19 @@ class CallViewModel extends ValueNotifier<CallViewModelState> {
       if (PlatformInfos.isMobile) {
         await lk.AudioManager.instance.setSpeakerOutputPreferred(
           intent == .video,
+          force: intent == .video,
         );
       }
 
       timeline = await room.getTimeline(onInsert: _onNewTimelineEvent);
       final credentials = await room.joinMatrixRtcCall(intent: intent);
+      // АлХиТех: трубку положили, пока звонок ещё создавался. Запись
+      // «я в звонке» уже ушла на сервер — убираем её, иначе у собеседника
+      // продолжает звонить телефон.
+      if (_closed) {
+        await _leaveQuietly();
+        return;
+      }
       _onCallMembersChanged = room.client.onSync.stream
           .where(
             (syncUpdate) => [
@@ -435,7 +444,10 @@ class CallViewModel extends ValueNotifier<CallViewModelState> {
       value.localVideoTrack = null;
       final liveKitRoom = value.room;
       // Call was hung up while we were connecting.
-      if (liveKitRoom == null) return;
+      if (liveKitRoom == null || _closed) {
+        await _leaveQuietly();
+        return;
+      }
       await liveKitRoom.connect(
         credentials.url,
         credentials.jwt,
@@ -449,6 +461,10 @@ class CallViewModel extends ValueNotifier<CallViewModelState> {
         ),
       );
 
+      if (_closed) {
+        await _leaveQuietly();
+        return;
+      }
       _resendCallMemberState?.cancel();
       _resendCallMemberState = Timer.periodic(const Duration(hours: 1), (_) {
         final ownMembership = room.ownMatrixRtcMembership;
@@ -504,6 +520,13 @@ class CallViewModel extends ValueNotifier<CallViewModelState> {
       // АлХиТех: сколько заняло соединение звонка (для технического отчёта).
       DeviceReport.logMetric('callConnectMs', connectWatch.elapsedMilliseconds);
     } catch (e, s) {
+      if (_closed) {
+        // Трубку положили во время соединения — это не ошибка. Только убрать
+        // с сервера отметку «я в звонке», чтобы у собеседника не звонило.
+        Logs().i('Call was closed while connecting', e);
+        await _leaveQuietly();
+        return;
+      }
       Logs().e('Error while connecting', e, s);
       DeviceReport.logError('call', e, client: room.client);
       value.error = e;
@@ -516,7 +539,18 @@ class CallViewModel extends ValueNotifier<CallViewModelState> {
     }
   }
 
+  Future<void> _leaveQuietly() async {
+    try {
+      if (room.ownMatrixRtcMembership != null) await room.leaveMatrixRtcCall();
+    } catch (e, s) {
+      Logs().w('Unable to leave call after early hang up', e, s);
+    }
+  }
+
   Future<void> close(BuildContext context) async {
+    _closed = true;
+    _proximityOn = false;
+    AndroidSystem.setProximity(false);
     _playLeaveSound();
     final liveKitRoom = value.room;
     if (liveKitRoom != null) {
@@ -549,6 +583,9 @@ class CallViewModel extends ValueNotifier<CallViewModelState> {
 
   @override
   void dispose() {
+    _closed = true;
+    _proximityOn = false;
+    AndroidSystem.setProximity(false);
     _onCallEncryptionKeysSub?.cancel();
     _onCallMembersChanged?.cancel();
     _declineSub?.cancel();
@@ -711,9 +748,34 @@ class CallViewModel extends ValueNotifier<CallViewModelState> {
   bool get isSpeakerOn => lk.AudioManager.instance.isSpeakerOutputPreferred;
 
   Future<void> toggleSpeaker() async {
-    await lk.AudioManager.instance.setSpeakerOutputPreferred(!isSpeakerOn);
+    final on = !isSpeakerOn;
+    // force: на части телефонов без него звук остаётся в динамике у уха.
+    await lk.AudioManager.instance.setSpeakerOutputPreferred(on, force: on);
+    await AndroidSystem.setSpeaker(on);
+    _updateProximity();
     notifyListeners();
   }
+
+  /// АлХиТех: экран гаснет у уха — только в голосовом разговоре без громкой
+  /// связи и без включённой камеры (как в Telegram и WhatsApp).
+  void _updateProximity() {
+    final liveKitRoom = value.room;
+    final connected =
+        liveKitRoom != null &&
+        liveKitRoom.connectionState == lk.ConnectionState.connected;
+    final camera = liveKitRoom?.localParticipant?.isCameraEnabled() == true;
+    final on = !_closed && connected && !isSpeakerOn && !camera;
+    // Вызывается на каждое изменение в звонке — к системе обращаемся,
+    // только когда значение действительно поменялось.
+    if (on == _proximityOn) return;
+    _proximityOn = on;
+    AndroidSystem.setProximity(on);
+  }
+
+  bool _proximityOn = false;
+
+  /// Звонок закрыт (в том числе пока ещё шло соединение).
+  bool _closed = false;
 
   Future<void> selectSpeaker(BuildContext context) async {
     final devices = await lk.Hardware.instance.audioOutputs();
