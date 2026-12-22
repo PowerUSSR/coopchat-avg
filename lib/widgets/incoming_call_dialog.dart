@@ -45,7 +45,11 @@ class _IncomingCallDialogState extends State<IncomingCallDialog> {
     }
     _onSync = widget.event.room.client.onSync.stream.listen((_) {
       if (!mounted) return;
-      if (!widget.event.room.hasActiveMatrixRtcCall) {
+      // Смотрим на самого звонящего: чужая забытая отметка «я в звонке»
+      // не должна держать окно открытым.
+      if (!widget.event.room.getActiveMatrixRtcMembers().any(
+        (member) => member.senderId == widget.event.senderId,
+      )) {
         Logs().i('The other party has ended the call');
         Navigator.of(context).pop();
       } else if (widget.event.room.getActiveMatrixRtcMembers().any(

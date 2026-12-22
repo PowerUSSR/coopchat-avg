@@ -494,6 +494,7 @@ class CallViewModel extends ValueNotifier<CallViewModelState> {
       CallLog.setNetwork(_logId!);
 
       timeline = await room.getTimeline(onInsert: _onNewTimelineEvent);
+      _joinSent = true;
       final credentials = await room.joinMatrixRtcCall(intent: intent);
       if (playWaitingSound) _log({'ring': CallLog.lastSentRingId});
       // АлХиТех: трубку положили, пока звонок ещё создавался. Запись
@@ -631,11 +632,23 @@ class CallViewModel extends ValueNotifier<CallViewModelState> {
     }
   }
 
+  /// Отметка «я в звонке» отправлена на сервер. Полагаться только на ответ
+  /// сервера нельзя: при быстром сбросе он ещё не пришёл, и отметка оставалась
+  /// висеть, а у собеседника продолжал звонить телефон.
+  bool _joinSent = false;
+  bool _left = false;
+
+  /// Сказать серверу «я положил трубку». Если связь моргнула — ещё раз.
   Future<void> _leaveQuietly() async {
-    try {
-      if (room.ownMatrixRtcMembership != null) await room.leaveMatrixRtcCall();
-    } catch (e, s) {
-      Logs().w('Unable to leave call after early hang up', e, s);
+    if (!_joinSent && room.ownMatrixRtcMembership == null) return;
+    for (var attempt = 1; attempt <= 3; attempt++) {
+      try {
+        await room.leaveMatrixRtcCall().timeout(const Duration(seconds: 6));
+        return;
+      } catch (e, s) {
+        Logs().w('Unable to leave the call, attempt $attempt', e, s);
+        await Future.delayed(const Duration(seconds: 1));
+      }
     }
   }
 
@@ -647,6 +660,10 @@ class CallViewModel extends ValueNotifier<CallViewModelState> {
     _proximityOn = false;
     AndroidSystem.setProximity(false);
     _playLeaveSound();
+    // АлХиТех: первым делом — «положил трубку», чтобы у собеседника сразу
+    // перестал звонить телефон. Отключение от разговора может занять секунды.
+    _left = true;
+    final leaving = _leaveQuietly();
     final liveKitRoom = value.room;
     if (liveKitRoom != null) {
       liveKitRoom.removeListener(notifyListeners);
@@ -658,17 +675,8 @@ class CallViewModel extends ValueNotifier<CallViewModelState> {
           }
           await liveKitRoom.dispose();
           value.room = null;
-          if (room.ownMatrixRtcMembership != null) {
-            await room.leaveMatrixRtcCall();
-          }
+          await leaving;
         },
-      );
-    } else if (room.ownMatrixRtcMembership != null) {
-      // АлХиТех: подключение сорвалось, но запись «я в звонке» уже стоит —
-      // убираем её, иначе в чате висит несуществующий звонок.
-      await showFutureLoadingDialog(
-        context: context,
-        future: room.leaveMatrixRtcCall,
       );
     }
     if (context.mounted) {
@@ -699,10 +707,9 @@ class CallViewModel extends ValueNotifier<CallViewModelState> {
         liveKitRoom.disconnect();
       }
       liveKitRoom.dispose();
-      room.leaveMatrixRtcCall();
-    } else if (room.ownMatrixRtcMembership != null) {
-      room.leaveMatrixRtcCall();
     }
+    // Если экран звонка закрылся не кнопкой, отметку убираем здесь.
+    if (!_left) _leaveQuietly();
     _audioPlayer.dispose();
     _safeWakelock(false);
     super.dispose();

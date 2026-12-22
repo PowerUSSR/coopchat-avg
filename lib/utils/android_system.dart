@@ -42,6 +42,9 @@ abstract class AndroidSystem {
     }
   }
 
+  /// Закрыть экран входящего звонка: звонящий положил трубку.
+  static Future<void> closeCallScreen() => _open('closeCallScreen');
+
   /// Системный экран «Автозапуск» (у каждой марки свой).
   static Future<void> openAutoStart() => _open('openAutoStart');
 

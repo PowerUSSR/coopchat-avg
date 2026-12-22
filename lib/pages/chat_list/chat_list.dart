@@ -20,6 +20,7 @@ import 'package:fluffychat/pages/chat_list/chat_list_view.dart';
 import 'package:fluffychat/utils/friendship.dart';
 import 'package:fluffychat/utils/error_reporter.dart';
 import 'package:fluffychat/utils/localized_exception_extension.dart';
+import 'package:fluffychat/utils/matrix_live_kit_calls/matrix_live_kit_call.dart';
 import 'package:fluffychat/utils/matrix_sdk_extensions/matrix_locals.dart';
 import 'package:fluffychat/utils/android_system.dart';
 import 'package:fluffychat/utils/device_report.dart';
@@ -1104,6 +1105,20 @@ class ChatListController extends State<ChatList>
     if (changed && mounted) setState(() {});
   }
 
+  /// АлХиТех: чат закрылся посреди разговора, и на сервере осталась отметка
+  /// «я в звонке». С ней следующий вызов считался продолжением старого, и
+  /// телефон собеседника не звонил. Через 20 секунд после запуска, чтобы не
+  /// задеть звонок, который человек принимает прямо сейчас.
+  void _clearForgottenCalls(Client client) {
+    if (!mounted || Matrix.of(context).activeCallRoomId.value != null) return;
+    for (final room in client.rooms) {
+      if (room.ownMatrixRtcMembership == null) continue;
+      room.leaveMatrixRtcCall().catchError((Object e) {
+        Logs().w('Unable to clear a forgotten call membership', e);
+      });
+    }
+  }
+
   Future<void> _waitForFirstSync() async {
     final router = GoRouter.of(context);
     final client = Matrix.of(context).client;
@@ -1125,7 +1140,11 @@ class ChatListController extends State<ChatList>
       waitForFirstSync = true;
     });
     _loadDirectChatNames(client);
-    // АлХиТех: технический отчёт устройства (новая версия или раз в 3 дня).
+    Future.delayed(
+      const Duration(seconds: 20),
+      () => _clearForgottenCalls(client),
+    );
+    // АлХиТех: технический отчёт устройства (новая версия или раз в сутки).
     // Через 3 минуты: сначала человек успевает ответить на вопросы
     // о разрешениях, иначе в отчёт попадёт «НЕТ» до его ответа.
     Future.delayed(

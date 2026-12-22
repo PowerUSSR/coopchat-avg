@@ -235,11 +235,19 @@ Future<void> _tryPushHelper(
       event.tryParseRtcNotificationContent()?.notificationType == .ring &&
       PlatformInfos.isMobile) {
     trace.kind = 'call';
+    // АлХиТех: пока телефон звонит, держим фоновую службу включённой. Иначе
+    // на телефонах с жёсткой экономией (TECNO, Huawei) Android выгружает
+    // процесс сразу после показа звонка: мелодия обрывается, а то, что
+    // звонящий положил трубку, становится некому заметить. Включаем до конца
+    // обработки уведомления, чтобы служба не успела выключиться между ними.
+    ForegroundServices.startService('incoming_call');
     // Ошибка здесь не должна валить фоновую задачу: вместе с ней
     // оборвалась бы и мелодия звонка.
-    _showIncomingCall(event, l10n, trace.receivedAt).catchError((Object e, StackTrace s) {
-      Logs().e('Unable to show incoming call', e, s);
-    });
+    _showIncomingCall(event, l10n, trace.receivedAt)
+        .catchError((Object e, StackTrace s) {
+          Logs().e('Unable to show incoming call', e, s);
+        })
+        .whenComplete(() => ForegroundServices.stopService('incoming_call'));
     return;
   }
 
@@ -585,34 +593,69 @@ Future<Event?> _loadPushEvent(
   }
 }
 
-/// Ответили ли уже на этот звонок с другого своего устройства (ПК, браузер).
-bool _answeredElsewhere(Event event, Room room) {
-  final client = room.client;
-  final states = room.states[MatrixRtcCallMember.eventType]?.values;
-  return states?.any(
-        (state) =>
-            state is Event &&
-            state.senderId == client.userID &&
-            state.stateKey?.contains('_${client.deviceID}_') != true &&
-            state.originServerTs.isAfter(event.originServerTs),
-      ) ??
-      false;
+/// Что сервер знает о звонке прямо сейчас.
+class _ServerCall {
+  /// Звонящий положил трубку.
+  final bool ended;
+
+  /// Ответили или отклонили на другом своём устройстве (ПК, браузер).
+  final bool handledElsewhere;
+
+  /// Ответили на этом телефоне.
+  final bool joinedHere;
+
+  final MatrixRtcCallIntent? intent;
+
+  const _ServerCall({
+    required this.ended,
+    required this.handledElsewhere,
+    required this.joinedHere,
+    required this.intent,
+  });
 }
 
-/// Точно ли звонящий вышел из звонка: на сервере есть его отметка «вышел»,
-/// сделанная после вызова. Просто «звонка не видно» может значить, что
-/// телефон ещё не получил данные, — по этому признаку мелодию не глушим.
-bool _callerHasLeft(Event event, Room room) {
-  final states = room.states[MatrixRtcCallMember.eventType]?.values;
-  return !room.hasActiveMatrixRtcCall &&
-      (states?.any(
-            (state) =>
-                state is Event &&
-                state.senderId == event.senderId &&
-                state.content.isEmpty &&
-                state.originServerTs.isAfter(event.originServerTs),
-          ) ??
-          false);
+/// АлХиТех: спрашиваем сервер напрямую, а не ждём обновления чата: в фоне оно
+/// могло не прийти, и телефон звонил по уже законченному звонку. Смотрим
+/// только отметки, поставленные ради этого звонка, — забытые от прошлых
+/// (чат закрылся посреди разговора) раньше сбивали проверку.
+Future<_ServerCall> _askServerAboutCall(Event call, Room room) async {
+  final client = room.client;
+  final marks = (await client
+          .getRoomState(room.id)
+          .timeout(const Duration(seconds: 6)))
+      .where((e) => e.type == MatrixRtcCallMember.eventType)
+      .toList();
+  final callAt = call.originServerTs;
+
+  // Звонящий отмечается в звонке перед самым вызовом.
+  final callerSince = callAt.subtract(const Duration(minutes: 2));
+  final caller = marks.where(
+    (e) =>
+        e.senderId == call.senderId &&
+        !CallDecline.isDecline(e) &&
+        e.originServerTs.isAfter(callerSince),
+  );
+  final own = marks.where(
+    (e) => e.senderId == client.userID && e.originServerTs.isAfter(callAt),
+  );
+  bool isHere(MatrixEvent e) =>
+      e.stateKey?.contains('_${client.deviceID}_') == true;
+
+  final intentName = caller
+      .map((e) => e.content.tryGet<String>('m.call.intent'))
+      .nonNulls
+      .firstOrNull;
+  return _ServerCall(
+    // Нет ни одной отметки — значит, неизвестно, и мелодию не глушим.
+    ended: caller.isNotEmpty && caller.every((e) => e.content.isEmpty),
+    handledElsewhere: own.any((e) => !isHere(e)),
+    joinedHere: own.any(
+      (e) => isHere(e) && e.content.isNotEmpty && !CallDecline.isDecline(e),
+    ),
+    intent: MatrixRtcCallIntent.values.singleWhereOrNull(
+      (i) => i.name == intentName,
+    ),
+  );
 }
 
 Future<void> _showMissedCall(CallKitParams params) async {
@@ -654,10 +697,23 @@ Future<void> _showIncomingCall(
   });
   CallLog.setNetwork(logId);
 
+  // Забытая отметка «я в звонке» от прошлого разговора: раз нам звонят, мы
+  // точно не в звонке. С ней собеседники видели бы несуществующий звонок.
+  if (room.ownMatrixRtcMembership != null) {
+    room.leaveMatrixRtcCall().catchError((Object e) {
+      Logs().w('Unable to clear the old call membership', e);
+    });
+  }
+
+  MatrixRtcCallIntent? serverIntent;
   Future<CallKitParams> buildParams() => buildFluffyChatCallKitParams(
     room,
     l10n: l10n,
-    intent: eventIntent ?? room.activeMatrixRtcCallIntent ?? .video,
+    intent:
+        eventIntent ??
+        serverIntent ??
+        room.activeMatrixRtcCallIntent ??
+        .video,
     timeout: timeout,
     ringId: event.eventId,
   );
@@ -667,24 +723,25 @@ Future<void> _showIncomingCall(
   // опоздало (или часы телефона сбиты), сначала сверяемся с сервером.
   final isFresh = delay.abs() < const Duration(seconds: 10);
   if (eventIntent == null || !isFresh) {
+    _ServerCall? state;
     try {
-      await room.client.oneShotSync().timeout(const Duration(seconds: 4));
-      if (_answeredElsewhere(event, room)) {
-        CallLog.set(logId, {'res': 'elsewhere'});
-        return;
-      }
-      if (_callerHasLeft(event, room) ||
-          (!room.hasActiveMatrixRtcCall && delay > timeout)) {
-        // Звонящий уже положил трубку. Не звоним, но о звонке говорим.
-        Logs().i('Call has already ended. Do not ring.');
-        CallLog.set(logId, {'res': 'late'});
-        final params = await buildParams();
-        await CallLog.rememberRoom(params.id, room);
-        await _showMissedCall(params);
-        return;
-      }
+      state = await _askServerAboutCall(event, room);
+      serverIntent = state.intent;
     } catch (e) {
       Logs().w('Unable to verify the call before ringing', e);
+    }
+    if (state?.handledElsewhere == true) {
+      CallLog.set(logId, {'res': 'elsewhere'});
+      return;
+    }
+    if (state?.ended ?? delay > timeout) {
+      // Звонящий уже положил трубку. Не звоним, но о звонке говорим.
+      Logs().i('Call has already ended. Do not ring.');
+      CallLog.set(logId, {'res': 'late'});
+      final params = await buildParams();
+      await CallLog.rememberRoom(params.id, room);
+      await _showMissedCall(params);
+      return;
     }
   }
 
@@ -697,12 +754,6 @@ Future<void> _showIncomingCall(
     'show': DateTime.now().difference(receivedAt).inMilliseconds,
     'kind': params.type == 0 ? 'audio' : 'video',
   });
-
-  // АлХиТех: пока телефон звонит, держим фоновую службу включённой. Иначе на
-  // телефонах с жёсткой экономией (TECNO, Huawei) Android выгружает процесс
-  // сразу после показа звонка: мелодия обрывается на первом сигнале, а то,
-  // что звонящий положил трубку, становится некому заметить.
-  await ForegroundServices.startService('incoming_call');
 
   // Что решил человек: принял, отклонил или не ответил.
   // «Принял» слежку не останавливает: пока чат открывается, звонящий ещё
@@ -725,64 +776,45 @@ Future<void> _showIncomingCall(
     CallLog.endedByApp.add(params.id);
     if (!accepted) CallLog.set(logId, {'res': result});
     await FlutterCallkitIncoming.endCall(params.id);
+    // Сам плагин экран звонка не закрывает — см. SystemState.kt.
+    if (!accepted) await AndroidSystem.closeCallScreen();
     if (missed && !accepted) await _showMissedCall(params);
   }
 
-  try {
-    // АлХиТех: пока телефон звонит, следим, не положили ли трубку. Связь на
-    // телефоне может пропасть, поэтому ошибка сети больше не обрывает мелодию,
-    // а звонок завершаем только когда сервер дважды подряд подтвердил, что
-    // звонка больше нет. Раньше одна осечка связи глушила звук.
-    var endedConfirmations = 0;
-    var seenActive = room.hasActiveMatrixRtcCall;
-    while (DateTime.now().isBefore(timeoutDateTime) && !settled.isCompleted) {
-      try {
-        await Future.any([
-          // Второе подтверждение просим сразу, не дожидаясь новостей:
-          // иначе телефон звонил бы ещё до полуминуты впустую.
-          room.client
-              .oneShotSync(
-                timeout: endedConfirmations == 0
-                    ? null
-                    : const Duration(seconds: 1),
-              )
-              .timeout(const Duration(seconds: 25)),
-          settled.future,
-        ]);
-      } catch (e) {
-        Logs().w('Unable to check the call while ringing', e);
-        await Future.delayed(const Duration(seconds: 2));
-        continue;
-      }
+  // АлХиТех: пока телефон звонит, каждые две секунды спрашиваем сервер, не
+  // положил ли звонящий трубку. Ошибка связи мелодию не обрывает: завершаем,
+  // только когда сервер точно ответил, что звонящий вышел.
+  var syncing = false;
+  while (DateTime.now().isBefore(timeoutDateTime) && !settled.isCompleted) {
+    // Заодно обновляем сам чат, чтобы после «Принять» он знал о звонке.
+    if (!syncing) {
+      syncing = true;
+      client.oneShotSync().whenComplete(() => syncing = false).ignore();
+    }
+    try {
+      final state = await _askServerAboutCall(event, room);
       if (settled.isCompleted) break;
-      if (room.ownMatrixRtcMembership != null) {
+      if (state.joinedHere) {
         Logs().d('User has joined the call.');
         break;
       }
-      if (_answeredElsewhere(event, room)) {
-        Logs().i('User has accepted the call on a different device');
+      if (state.handledElsewhere) {
+        Logs().i('User has handled the call on a different device');
         await endByApp('elsewhere');
         break;
       }
-      if (room.hasActiveMatrixRtcCall) {
-        seenActive = true;
-      } else if (seenActive || _callerHasLeft(event, room)) {
-        endedConfirmations++;
-        if (endedConfirmations >= 2) {
-          Logs().i('The other party has ended the call');
-          await endByApp('cancelled', missed: true);
-          break;
-        }
-        await Future.delayed(const Duration(seconds: 1));
-        continue;
-      } else {
-        // Данных о звонке ещё нет (связь только поднимается) — ждём.
-        await Future.delayed(const Duration(seconds: 1));
+      if (state.ended) {
+        Logs().i('The other party has ended the call');
+        await endByApp('cancelled', missed: true);
+        break;
       }
-      endedConfirmations = 0;
+    } catch (e) {
+      Logs().w('Unable to check the call while ringing', e);
     }
-  } finally {
-    await ForegroundServices.stopService('incoming_call');
+    await Future.any([
+      Future.delayed(const Duration(seconds: 2)),
+      settled.future,
+    ]);
   }
 }
 

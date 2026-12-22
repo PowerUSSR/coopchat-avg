@@ -43,6 +43,19 @@ object SystemState {
         }
     }
 
+    // Закрыть экран входящего звонка, когда звонящий положил трубку.
+    // Плагин шлёт такую просьбу сам, но указывает в ней точный адрес экрана,
+    // а Android просьбы с точным адресом слушателям внутри программы не
+    // отдаёт: мелодия замолкала, «пропущенный» появлялся, а экран оставался.
+    // Шлём ту же просьбу без адреса, только внутри своего приложения.
+    private fun closeCallScreen(context: Context) {
+        context.sendBroadcast(
+            Intent("${context.packageName}.com.hiennv.flutter_callkit_incoming.ACTION_ENDED_CALL_INCOMING")
+                .setPackage(context.packageName)
+                .putExtra("ACCEPTED", false)
+        )
+    }
+
     fun register(context: Context, messenger: BinaryMessenger) {
         val app = context.applicationContext
         MethodChannel(messenger, CHANNEL).setMethodCallHandler { call, result ->
@@ -50,6 +63,10 @@ object SystemState {
                 when (call.method) {
                     "brief" -> result.success(brief(app))
                     "full" -> result.success(full(app))
+                    "closeCallScreen" -> {
+                        closeCallScreen(app)
+                        result.success(null)
+                    }
                     "openAutoStart" -> result.success(openAutoStart(app))
                     "openAppPermissions" -> result.success(openAppPermissions(app))
                     "openSoundSettings" -> result.success(
