@@ -18,6 +18,7 @@ Future<CallKitParams> buildFluffyChatCallKitParams(
   L10n? l10n,
   MatrixRtcCallIntent intent = .video,
   Duration timeout = RtcNotificationContent.defaultLifetime,
+  String? ringId,
 }) async {
   l10n ??= await lookupL10n(PlatformDispatcher.instance.locale);
   // АлХиТех: в личном чате аватарка — это фото собеседника. Если его данные
@@ -54,6 +55,8 @@ Future<CallKitParams> buildFluffyChatCallKitParams(
       'roomId': room.id,
       'clientName': room.client.clientName,
       'intent': intent.name,
+      // Номер события «звонок» — чтобы отметить отказ именно от него.
+      'ring': ?ringId,
       // Когда начался звонок: по нему отличаем свежий от забытого в списке.
       'at': DateTime.now().millisecondsSinceEpoch.toString(),
     },

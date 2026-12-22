@@ -131,6 +131,8 @@ abstract class ClientManager {
         // To display call state in chat list
         MatrixRtcCallMember.eventType,
       },
+      // АлХиТех: звонок — тоже последнее событие чата, как в WhatsApp.
+      roomPreviewLastEvents: <String>{RtcNotificationContent.eventType},
       customImageResizer: PlatformInfos.supportsCustomImageResizer
           ? customImageResizer
           : null,

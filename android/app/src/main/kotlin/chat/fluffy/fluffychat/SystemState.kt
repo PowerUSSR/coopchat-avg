@@ -27,6 +27,22 @@ import io.flutter.plugin.common.MethodChannel
 object SystemState {
     private const val CHANNEL = "ru.alchetech/state"
 
+    // Фото звонящего на экране блокировки. Плагин звонка добавляет пропуск к
+    // серверу (Authorization) дважды: в сам запрос и в общий загрузчик, который
+    // запоминает заголовки первого звонка. Synapse запрос с двумя пропусками
+    // отклоняет, и вместо фото всегда была стандартная картинка. Создаём
+    // загрузчик заранее без заголовков — остаётся один, из самого запроса.
+    // Через reflection, потому что тип загрузчика чату не виден.
+    fun prepareCallPhotos(context: Context) {
+        try {
+            val provider = Class.forName("com.hiennv.flutter_callkit_incoming.ImageLoaderProvider")
+            provider.getMethod("get", Context::class.java, java.util.HashMap::class.java)
+                .invoke(provider.getField("INSTANCE").get(null), context.applicationContext, null)
+        } catch (e: Throwable) {
+            android.util.Log.w("AlchetechCall", "call photo loader was not prepared", e)
+        }
+    }
+
     fun register(context: Context, messenger: BinaryMessenger) {
         val app = context.applicationContext
         MethodChannel(messenger, CHANNEL).setMethodCallHandler { call, result ->

@@ -17,6 +17,7 @@ import 'package:fluffychat/utils/call_decline.dart';
 import 'package:fluffychat/utils/call_log.dart';
 import 'package:fluffychat/utils/device_report.dart';
 import 'package:fluffychat/utils/client_manager.dart';
+import 'package:fluffychat/utils/matrix_live_kit_calls/call_history.dart';
 import 'package:fluffychat/utils/matrix_live_kit_calls/matrix_live_kit_call.dart';
 import 'package:fluffychat/utils/matrix_live_kit_calls/matrix_live_kit_call_member.dart';
 import 'package:fluffychat/utils/matrix_sdk_extensions/matrix_locals.dart';
@@ -204,10 +205,14 @@ Future<void> _tryPushHelper(
           .oneShotSync()
           .timeout(const Duration(seconds: 8))
           .catchError((_) => null);
+      // Связи могло не быть — тогда убирать пока нечего.
+      final syncUpdate = client.onSync.value;
+      final userId = client.userID;
+      if (syncUpdate == null || userId == null) return;
       await cancelNotificationsOnSync(
-        client.onSync.value!,
-        clientName!,
-        client.userID!,
+        syncUpdate,
+        client.clientName,
+        userId,
         l10n,
         flutterLocalNotificationsPlugin,
       );
@@ -250,6 +255,9 @@ Future<void> _tryPushHelper(
   // Calculate the body
   final body = event.type == EventTypes.Encrypted
       ? l10n.newMessageInFluffyChat
+      // АлХиТех: групповой звонок. Без этого — «Неизвестное событие …».
+      : event.isCallEvent
+      ? CallSummary.preview(event)
       : event.calcLocalizedBody(
           matrixLocals,
           plaintextBody: true,
@@ -260,19 +268,21 @@ Future<void> _tryPushHelper(
 
   // The person object for the android message style notification
   final avatar = event.room.avatar;
-  final senderAvatar = event.room.isDirectChat
-      ? avatar
-      : event.senderFromMemoryOrFallback.avatarUrl;
+  final senderAvatar =
+      event.senderFromMemoryOrFallback.avatarUrl ??
+      (event.room.isDirectChat ? avatar : null);
 
   final ownUser = event.room.unsafeGetUserFromMemoryOrFallback(client.userID!);
 
-  final userAvatarFile = await client.tryDownloadNotificationAvatar(
-    ownUser.avatarUrl,
-  );
-  final roomAvatarFile = await client.tryDownloadNotificationAvatar(avatar);
-  final senderAvatarFile = await client.tryDownloadNotificationAvatar(
-    senderAvatar,
-  );
+  // АлХиТех: фото качаем одновременно. По очереди на слабой сети это
+  // задерживало каждое уведомление до девяти секунд.
+  final [userAvatarFile, roomAvatarFile, senderAvatarFile] = await Future.wait([
+    client.tryDownloadNotificationAvatar(ownUser.avatarUrl),
+    client.tryDownloadNotificationAvatar(
+      avatar ?? (event.room.isDirectChat ? senderAvatar : null),
+    ),
+    client.tryDownloadNotificationAvatar(senderAvatar),
+  ]);
 
   final id = '${client.clientName}_${notification.roomId}'.hashCode;
 
@@ -553,10 +563,17 @@ Future<Event?> _loadPushEvent(
 ) async {
   for (var attempt = 1; ; attempt++) {
     try {
-      return await client.getEventByPushNotification(
+      final event = await client.getEventByPushNotification(
         notification,
         storeInDatabase: false,
       );
+      // Ключ к сообщению иногда приходит на секунду позже самого сообщения.
+      // Ждём его: нерасшифрованный звонок не зазвонит, а вместо текста
+      // сообщения было бы только «Новое сообщение».
+      if (event?.type != EventTypes.Encrypted || attempt >= 3) return event;
+      Logs().w('Push event is not decrypted yet, attempt $attempt');
+      trace.retries = attempt;
+      await Future.delayed(const Duration(milliseconds: 1500));
     } catch (e) {
       final isNetwork =
           e is TimeoutException || e is IOException || e is http.ClientException;
@@ -642,6 +659,7 @@ Future<void> _showIncomingCall(
     l10n: l10n,
     intent: eventIntent ?? room.activeMatrixRtcCallIntent ?? .video,
     timeout: timeout,
+    ringId: event.eventId,
   );
 
   // Свежий звонок — звоним сразу, а не ждём ответа сервера: положил ли
@@ -696,7 +714,7 @@ Future<void> _showIncomingCall(
       CallLog.set(logId, {'res': answer});
       if (answer == 'declined' && CallLog.listeners == 0) {
         // Чат был закрыт, и сообщить звонящему об отказе больше некому.
-        CallDecline.send(room);
+        CallDecline.send(room, ringId: event.eventId);
       }
     }
     accepted = answer == 'accepted';

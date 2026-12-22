@@ -367,6 +367,7 @@ class MainActivity : FlutterFragmentActivity() {
             val eng = engine ?: FlutterEngine(context, emptyArray(), true, false).also {
                 // АлХиТех: состояние телефона доступно и без открытого окна.
                 SystemState.register(context, it.dartExecutor.binaryMessenger)
+                SystemState.prepareCallPhotos(context)
             }
             engine = eng
             return eng

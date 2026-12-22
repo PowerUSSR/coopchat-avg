@@ -13,5 +13,8 @@ class FcmSharedIsolate {
 
   Future<bool> requestPermission() async => false;
 
-  void setListeners({void Function(Map<String, Object?>)? onMessage}) {}
+  void setListeners({
+    void Function(Map<String, Object?>)? onMessage,
+    void Function(String)? onNewToken,
+  }) {}
 }

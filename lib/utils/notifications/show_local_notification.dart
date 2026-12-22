@@ -7,6 +7,7 @@ import 'package:fluffychat/utils/call_decline.dart';
 import 'package:fluffychat/config/setting_keys.dart';
 import 'package:fluffychat/l10n/l10n.dart';
 import 'package:fluffychat/utils/client_download_content_extension.dart';
+import 'package:fluffychat/utils/matrix_live_kit_calls/call_history.dart';
 import 'package:fluffychat/utils/matrix_live_kit_calls/matrix_live_kit_call.dart';
 import 'package:fluffychat/utils/matrix_sdk_extensions/matrix_locals.dart';
 import 'package:fluffychat/utils/notifications/notification_background_handler.dart';
@@ -41,7 +42,7 @@ Future<void> showLocalNotification(
       builder: (_) => IncomingCallDialog(event: event),
     ).then((answer) {
       if (answer == IncomingCallAnswer.decline) {
-        CallDecline.send(event.room);
+        CallDecline.send(event.room, ringId: event.eventId);
         return;
       }
       if (answer == null) return;
@@ -73,13 +74,15 @@ Future<void> showLocalNotification(
   }
 
   final title = event.room.getLocalizedDisplayname(MatrixLocals(l10n));
-  var body = event.calcLocalizedBody(
-    MatrixLocals(l10n),
-    plaintextBody: true,
-    hideReply: true,
-    hideEdit: true,
-    removeMarkdown: true,
-  );
+  var body = event.isCallEvent
+      ? CallSummary.preview(event)
+      : event.calcLocalizedBody(
+          MatrixLocals(l10n),
+          plaintextBody: true,
+          hideReply: true,
+          hideEdit: true,
+          removeMarkdown: true,
+        );
   if (!event.room.isDirectChat) {
     final sender =
         await event.fetchSenderUser() ?? event.senderFromMemoryOrFallback;

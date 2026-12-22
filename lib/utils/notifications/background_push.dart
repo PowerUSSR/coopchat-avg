@@ -119,6 +119,7 @@ class BackgroundPush {
           activeRoomId: matrix?.activeRoomId,
           flutterLocalNotificationsPlugin: _flutterLocalNotificationsPlugin,
         ),
+        onNewToken: _onNewFcmToken,
       );
       if (Platform.isAndroid) {
         await UnifiedPush.initialize(
@@ -152,6 +153,26 @@ class BackgroundPush {
     return instance;
   }
 
+  /// АлХиТех: Google иногда меняет телефону адрес для уведомлений. Раньше чат
+  /// узнавал об этом только при открытии, а до того уведомления и звонки
+  /// молча не приходили. Теперь сообщаем серверу новый адрес сразу.
+  Future<void> _onNewFcmToken(String token) async {
+    _fcmToken = token;
+    if (upAction) return;
+    for (final client in clients) {
+      try {
+        if (!client.isLogged()) continue;
+        await setupPusher(
+          client: client,
+          gatewayUrl: AppSettings.pushNotificationsGatewayUrl.value,
+          token: token,
+        );
+      } catch (e, s) {
+        Logs().w('[Push] Unable to register the new token', e, s);
+      }
+    }
+  }
+
   /// Makes sure that there is exactly ONE pusher with these settings for this
   /// client and deletes all other pushers if not.
   Future<void> setupPusher({
@@ -162,7 +183,10 @@ class BackgroundPush {
     if (PlatformInfos.isIOS) {
       await firebase.requestPermission();
     }
-    if (PlatformInfos.isAndroid && !isIntegrationTest) {
+    // Просить разрешение можно только при открытом окне.
+    if (PlatformInfos.isAndroid &&
+        !isIntegrationTest &&
+        WidgetsBinding.instance.lifecycleState != AppLifecycleState.detached) {
       _flutterLocalNotificationsPlugin
           .resolvePlatformSpecificImplementation<
             AndroidFlutterLocalNotificationsPlugin

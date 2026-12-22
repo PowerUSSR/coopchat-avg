@@ -131,7 +131,12 @@ class ChatListController extends State<ChatList>
         final declineRoom = declineRoomId == null
             ? null
             : Matrix.of(context).client.getRoomById(declineRoomId);
-        if (declineRoom != null) CallDecline.send(declineRoom);
+        if (declineRoom != null) {
+          CallDecline.send(
+            declineRoom,
+            ringId: event.callKitParams.extra?.tryGet<String>('ring'),
+          );
+        }
         break;
       case CallEventActionCallCallback():
         // АлХиТех: «Перезвонить» в уведомлении о пропущенном звонке.

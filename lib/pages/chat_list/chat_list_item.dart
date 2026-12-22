@@ -7,6 +7,7 @@ import 'package:fluffychat/config/app_config.dart';
 import 'package:fluffychat/l10n/l10n.dart';
 import 'package:fluffychat/pages/chat_list/active_call_indicator.dart';
 import 'package:fluffychat/pages/chat_list/unread_bubble.dart';
+import 'package:fluffychat/utils/matrix_live_kit_calls/call_history.dart';
 import 'package:fluffychat/utils/matrix_live_kit_calls/matrix_live_kit_call.dart';
 import 'package:fluffychat/utils/matrix_sdk_extensions/matrix_locals.dart';
 import 'package:fluffychat/utils/room_status_extension.dart';
@@ -328,7 +329,14 @@ class ChatListItem extends StatelessWidget {
                                 plaintextBody: true,
                                 removeMarkdown: true,
                               );
+                              // АлХиТех: звонок показываем как звонок.
+                              final isCall =
+                                  lastEvent != null &&
+                                  lastEvent.isCallEvent &&
+                                  !lastEvent.redacted;
+                              if (isCall) body = CallSummary.preview(lastEvent);
                               if (lastEvent != null &&
+                                  !isCall &&
                                   body != null &&
                                   (!isDirectChat ||
                                       directChatMatrixId !=

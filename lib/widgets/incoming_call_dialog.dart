@@ -8,6 +8,7 @@
 
 import 'dart:async';
 
+import 'package:fluffychat/utils/call_decline.dart';
 import 'package:fluffychat/utils/matrix_live_kit_calls/matrix_live_kit_call.dart';
 import 'package:fluffychat/widgets/avatar.dart';
 import 'package:fluffychat/widgets/pulsating_widget.dart';
@@ -53,6 +54,13 @@ class _IncomingCallDialogState extends State<IncomingCallDialog> {
             member.deviceId != widget.event.room.client.deviceID!,
       )) {
         Logs().i('User has accepted the call on a different device');
+        Navigator.of(context).pop();
+      } else if (CallDecline.hasDeclined(
+        widget.event.room,
+        widget.event.eventId,
+        widget.event.room.client.userID,
+      )) {
+        Logs().i('User has declined the call on a different device');
         Navigator.of(context).pop();
       }
     });

@@ -4,6 +4,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 import 'package:fluffychat/config/setting_keys.dart';
+import 'package:fluffychat/utils/matrix_live_kit_calls/call_history.dart';
 import 'package:matrix/matrix.dart';
 
 extension VisibleInGuiExtension on List<Event> {
@@ -40,7 +41,11 @@ extension IsStateExtension on Event {
       // if we enabled to hide all redacted events, don't show those
       (!AppSettings.hideRedactedEvents.value || !redacted) &&
       // if we enabled to hide all unknown events, don't show those
-      (!AppSettings.hideUnknownEvents.value || isEventTypeKnown);
+      // АлХиТех: звонок библиотека «известным» не считает, но мы его рисуем.
+      (!AppSettings.hideUnknownEvents.value ||
+          isEventTypeKnown ||
+          isCallEvent) &&
+      !(isCallEvent && redacted);
 
   bool get isState => !{EventTypes.Message, EventTypes.Sticker}.contains(type);
 
@@ -49,6 +54,7 @@ extension IsStateExtension on Event {
     EventTypes.Sticker,
     EventTypes.RoomCreate,
     EventTypes.RoomTombstone,
+    RtcNotificationContent.eventType,
   }.contains(type);
 
   bool get isKnownHiddenStates =>

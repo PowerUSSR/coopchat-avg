@@ -1168,7 +1168,7 @@
         "type": "String",
         "placeholders": {}
     },
-    "redactedAnEvent": "{username} отредактировал(а) событие",
+    "redactedAnEvent": "{username} удалил(а) сообщение",
     "@redactedAnEvent": {
         "type": "String",
         "placeholders": {
@@ -1887,7 +1887,7 @@
     "redactMessageDescription": "Сообщение будет отредактировано для всех участников. Это необратимо.",
     "messagesStyle": "Сообщения:",
     "shareInviteLink": "Поделиться приглашением",
-    "redactedBy": "{username} отредактировал это событие",
+    "redactedBy": "{username} удалил(а) это сообщение",
     "@redactedBy": {
         "type": "String",
         "placeholders": {
@@ -1896,7 +1896,7 @@
             }
         }
     },
-    "redactedByBecause": "{username} отредактировал это событие. Причина: \"{reason}\"",
+    "redactedByBecause": "{username} удалил(а) это сообщение. Причина: \"{reason}\"",
     "@redactedByBecause": {
         "type": "String",
         "placeholders": {
@@ -2526,7 +2526,7 @@
         "placeholders": {}
     },
     "edited": "(изменено)",
-    "encryptedMessage": "Зашифрованное сообщение",
+    "encryptedMessage": "Сообщение",
     "unencryptedMessage": "Незашифрованное сообщение",
     "passphraseNumberRequirement": "Имеет одну цифру.",
     "@passphraseNumberRequirement": {
