@@ -12,9 +12,13 @@ import 'package:collection/collection.dart';
 import 'package:fluffychat/config/app_config.dart';
 import 'package:fluffychat/config/setting_keys.dart';
 import 'package:fluffychat/l10n/l10n.dart';
+import 'package:fluffychat/utils/android_system.dart';
+import 'package:fluffychat/utils/call_decline.dart';
+import 'package:fluffychat/utils/call_log.dart';
 import 'package:fluffychat/utils/device_report.dart';
 import 'package:fluffychat/utils/client_manager.dart';
 import 'package:fluffychat/utils/matrix_live_kit_calls/matrix_live_kit_call.dart';
+import 'package:fluffychat/utils/matrix_live_kit_calls/matrix_live_kit_call_member.dart';
 import 'package:fluffychat/utils/matrix_sdk_extensions/matrix_locals.dart';
 import 'package:fluffychat/utils/notifications/call_kit_params.dart';
 import 'package:fluffychat/utils/notifications/notification_avatar_extension.dart';
@@ -22,6 +26,7 @@ import 'package:fluffychat/utils/notifications/notification_background_handler.d
 import 'package:fluffychat/utils/platform_infos.dart';
 import 'package:fluffychat/utils/start_push_foreground_service.dart';
 import 'package:flutter/foundation.dart';
+import 'package:flutter_callkit_incoming/entities/entities.dart';
 import 'package:flutter_callkit_incoming/flutter_callkit_incoming.dart';
 import 'package:flutter_local_notifications/flutter_local_notifications.dart';
 import 'package:flutter_new_badger/flutter_new_badger.dart';
@@ -36,6 +41,26 @@ final Map<String, DateTime> lastReceivedPushNotification = {};
 
 final _pushLock = Lock();
 
+/// АлХиТех: что узнали об уведомлении по ходу обработки — для отчёта.
+class _PushTrace {
+  final DateTime receivedAt = DateTime.now();
+  String kind = 'msg';
+  DateTime? sentAt;
+  String? error;
+  int retries = 0;
+  Map<String, Object?> state = const {};
+
+  Future<void> save() => PushLog.add(
+    kind: kind,
+    receivedAt: receivedAt,
+    took: DateTime.now().difference(receivedAt),
+    sentAt: sentAt,
+    error: error,
+    retries: retries,
+    state: state,
+  );
+}
+
 Future<void> pushHelper(
   PushNotification notification, {
   List<Client>? clients,
@@ -44,7 +69,10 @@ Future<void> pushHelper(
   required FlutterLocalNotificationsPlugin flutterLocalNotificationsPlugin,
 }) async {
   l10n ??= await lookupL10n(PlatformDispatcher.instance.locale);
-  // АлХиТех: для технического отчёта — когда телефон получил последний пуш.
+  // АлХиТех: для технического отчёта — когда телефон получил последний пуш
+  // и что с ним было дальше. На показ уведомления это не влияет.
+  final trace = _PushTrace();
+  final stateFuture = AndroidSystem.briefState().then((s) => trace.state = s);
   await DeviceReport.markPushReceived();
 
   try {
@@ -55,9 +83,11 @@ Future<void> pushHelper(
         l10n: l10n,
         activeRoomId: activeRoomId,
         flutterLocalNotificationsPlugin: flutterLocalNotificationsPlugin,
-      ).timeout(const Duration(seconds: 30)),
+        trace: trace,
+      ).timeout(const Duration(seconds: 45)),
     );
   } catch (e, s) {
+    trace.error = e.runtimeType.toString();
     if (e is TimeoutException || e is IOException) {
       await DeviceReport.logError('push', e);
     }
@@ -118,6 +148,8 @@ Future<void> pushHelper(
     }
     rethrow;
   } finally {
+    await stateFuture;
+    await trace.save();
     if (!_pushLock.locked) ForegroundServices.stopService('background_push');
   }
 }
@@ -128,6 +160,7 @@ Future<void> _tryPushHelper(
   L10n? l10n,
   String? activeRoomId,
   required FlutterLocalNotificationsPlugin flutterLocalNotificationsPlugin,
+  required _PushTrace trace,
 }) async {
   final isBackgroundMessage = clients == null;
   Logs().v(
@@ -154,15 +187,13 @@ Future<void> _tryPushHelper(
   l10n ??= await L10n.delegate.load(PlatformDispatcher.instance.locale);
 
   Logs().v('Load event...');
-  final event = await client.getEventByPushNotification(
-    notification,
-    storeInDatabase: false,
-  );
+  final event = await _loadPushEvent(client, notification, trace);
 
   updateAppBadge(notification.counts?.unread ?? 0);
 
   if (event == null) {
     Logs().v('Notification is a clearing indicator.');
+    trace.kind = 'clear';
     if (client.syncPending) return;
     if (clients?.length == 1 && (notification.counts?.unread == 0)) {
       await flutterLocalNotificationsPlugin.cancelAll();
@@ -185,6 +216,10 @@ Future<void> _tryPushHelper(
   }
 
   Logs().v('Push helper got notification event of type ${event.type}.');
+  // Время из самого уведомления: event_id_only — событие взято с сервера,
+  // значит это время сервера.
+  trace.sentAt = event.originServerTs;
+  if (event.type == EventTypes.Encrypted) trace.error = 'не расшифровано';
 
   if (!client.pushruleEvaluator.match(event).notify) {
     Logs().i('Push helper: filtered by client-side push rules.');
@@ -194,9 +229,10 @@ Future<void> _tryPushHelper(
   if (event.type == RtcNotificationContent.eventType &&
       event.tryParseRtcNotificationContent()?.notificationType == .ring &&
       PlatformInfos.isMobile) {
+    trace.kind = 'call';
     // Ошибка здесь не должна валить фоновую задачу: вместе с ней
     // оборвалась бы и мелодия звонка.
-    _showIncomingCall(event, l10n).catchError((Object e, StackTrace s) {
+    _showIncomingCall(event, l10n, trace.receivedAt).catchError((Object e, StackTrace s) {
       Logs().e('Unable to show incoming call', e, s);
     });
     return;
@@ -507,98 +543,257 @@ extension on PushNotification {
   }
 }
 
-Future<void> _showIncomingCall(Event event, L10n l10n) async {
-  final callId = '${event.room.id}|${event.room.client.clientName}';
-  final activeCalls = await FlutterCallkitIncoming.activeCalls();
-  if (activeCalls.any((call) => call.id == callId)) {
-    Logs().d(
-      'Call with this ID is already active. Ignoring this Push Notification...',
-      callId,
-    );
-    return;
-  }
-  // АлХиТех: звонящий мог уже положить трубку, пока шло уведомление.
-  // Сверяемся с сервером и не начинаем звонить по законченному звонку.
-  try {
-    await event.room.client.oneShotSync().timeout(const Duration(seconds: 4));
-    if (!event.room.hasActiveMatrixRtcCall) {
-      Logs().i('Call has already ended. Do not ring.');
-      return;
+/// АлХиТех: телефон только что проснулся, и сеть у него часто поднимается
+/// через секунду-другую. Одна неудачная попытка узнать, что пришло, раньше
+/// превращала звонок в беззвучное «Новое сообщение» — теперь пробуем трижды.
+Future<Event?> _loadPushEvent(
+  Client client,
+  PushNotification notification,
+  _PushTrace trace,
+) async {
+  for (var attempt = 1; ; attempt++) {
+    try {
+      return await client.getEventByPushNotification(
+        notification,
+        storeInDatabase: false,
+      );
+    } catch (e) {
+      final isNetwork =
+          e is TimeoutException || e is IOException || e is http.ClientException;
+      if (!isNetwork || attempt >= 3) rethrow;
+      Logs().w('Unable to load push event, attempt $attempt', e);
+      trace.retries = attempt;
+      await Future.delayed(const Duration(seconds: 1));
     }
-  } catch (e) {
-    Logs().w('Unable to verify the call before ringing', e);
   }
-  // АлХиТех: аудио или видео. В самом уведомлении о звонке этого может не
-  // быть — тогда берём из отметки звонящего «я в звонке», иначе любой
+}
+
+/// Ответили ли уже на этот звонок с другого своего устройства (ПК, браузер).
+bool _answeredElsewhere(Event event, Room room) {
+  final client = room.client;
+  final states = room.states[MatrixRtcCallMember.eventType]?.values;
+  return states?.any(
+        (state) =>
+            state is Event &&
+            state.senderId == client.userID &&
+            state.stateKey?.contains('_${client.deviceID}_') != true &&
+            state.originServerTs.isAfter(event.originServerTs),
+      ) ??
+      false;
+}
+
+/// Точно ли звонящий вышел из звонка: на сервере есть его отметка «вышел»,
+/// сделанная после вызова. Просто «звонка не видно» может значить, что
+/// телефон ещё не получил данные, — по этому признаку мелодию не глушим.
+bool _callerHasLeft(Event event, Room room) {
+  final states = room.states[MatrixRtcCallMember.eventType]?.values;
+  return !room.hasActiveMatrixRtcCall &&
+      (states?.any(
+            (state) =>
+                state is Event &&
+                state.senderId == event.senderId &&
+                state.content.isEmpty &&
+                state.originServerTs.isAfter(event.originServerTs),
+          ) ??
+          false);
+}
+
+Future<void> _showMissedCall(CallKitParams params) async {
+  try {
+    await FlutterCallkitIncoming.showMissCallNotification(params);
+  } catch (e) {
+    Logs().w('Unable to show missed call', e);
+  }
+}
+
+Future<void> _showIncomingCall(
+  Event event,
+  L10n l10n,
+  DateTime receivedAt,
+) async {
+  // Чат мог только что проснуться: дожидаемся списка чатов, чтобы работать с
+  // той же комнатой, которую обновляет сервер, а не с её временной копией.
+  final client = event.room.client;
+  try {
+    await client.roomsLoading?.timeout(const Duration(seconds: 3));
+  } catch (_) {}
+  final room = client.getRoomById(event.room.id) ?? event.room;
+  // АлХиТех: аудио или видео. Новые версии чата пишут это прямо в звонке;
+  // от старых — берём из отметки звонящего «я в звонке», иначе любой
   // звонок показывался как видеозвонок.
   final intentStr = event.content.tryGet<String>('m.call.intent');
-  final intent =
-      MatrixRtcCallIntent.values.singleWhereOrNull(
-        (i) => i.name == intentStr,
-      ) ??
-      event.room.activeMatrixRtcCallIntent ??
-      .video;
+  final eventIntent = MatrixRtcCallIntent.values.singleWhereOrNull(
+    (i) => i.name == intentStr,
+  );
+  final delay = receivedAt.difference(event.originServerTs);
   final timeout =
       event.tryParseRtcNotificationContent()?.lifetime ??
       RtcNotificationContent.defaultLifetime;
-  final params = await buildFluffyChatCallKitParams(
-    event.room,
+  final logId = CallLog.start({
+    'dir': 'in',
+    'room': room.id,
+    'ring': event.eventId,
+    'push': delay.inMilliseconds / 1000,
+  });
+  CallLog.setNetwork(logId);
+
+  Future<CallKitParams> buildParams() => buildFluffyChatCallKitParams(
+    room,
     l10n: l10n,
-    intent: intent,
+    intent: eventIntent ?? room.activeMatrixRtcCallIntent ?? .video,
     timeout: timeout,
   );
+
+  // Свежий звонок — звоним сразу, а не ждём ответа сервера: положил ли
+  // звонящий трубку, проверяем уже во время мелодии. Если уведомление
+  // опоздало (или часы телефона сбиты), сначала сверяемся с сервером.
+  final isFresh = delay.abs() < const Duration(seconds: 10);
+  if (eventIntent == null || !isFresh) {
+    try {
+      await room.client.oneShotSync().timeout(const Duration(seconds: 4));
+      if (_answeredElsewhere(event, room)) {
+        CallLog.set(logId, {'res': 'elsewhere'});
+        return;
+      }
+      if (_callerHasLeft(event, room) ||
+          (!room.hasActiveMatrixRtcCall && delay > timeout)) {
+        // Звонящий уже положил трубку. Не звоним, но о звонке говорим.
+        Logs().i('Call has already ended. Do not ring.');
+        CallLog.set(logId, {'res': 'late'});
+        final params = await buildParams();
+        await CallLog.rememberRoom(params.id, room);
+        await _showMissedCall(params);
+        return;
+      }
+    } catch (e) {
+      Logs().w('Unable to verify the call before ringing', e);
+    }
+  }
+
+  final params = await buildParams();
   final timeoutDateTime = DateTime.now().add(timeout);
+  await CallLog.rememberRoom(params.id, room);
   await FlutterCallkitIncoming.showCallkitIncoming(params);
+  CallLog.set(logId, {
+    'res': 'ringing',
+    'show': DateTime.now().difference(receivedAt).inMilliseconds,
+    'kind': params.type == 0 ? 'audio' : 'video',
+  });
 
   // АлХиТех: пока телефон звонит, держим фоновую службу включённой. Иначе на
   // телефонах с жёсткой экономией (TECNO, Huawei) Android выгружает процесс
   // сразу после показа звонка: мелодия обрывается на первом сигнале, а то,
   // что звонящий положил трубку, становится некому заметить.
   await ForegroundServices.startService('incoming_call');
+
+  // Что решил человек: принял, отклонил или не ответил.
+  // «Принял» слежку не останавливает: пока чат открывается, звонящий ещё
+  // может положить трубку.
+  final settled = Completer<void>();
+  var accepted = false;
+  _watchCallButtons(params.id, timeoutDateTime).then((answer) {
+    if (answer != null && !CallLog.endedByApp.contains(params.id)) {
+      CallLog.set(logId, {'res': answer});
+      if (answer == 'declined' && CallLog.listeners == 0) {
+        // Чат был закрыт, и сообщить звонящему об отказе больше некому.
+        CallDecline.send(room);
+      }
+    }
+    accepted = answer == 'accepted';
+    if (!accepted && !settled.isCompleted) settled.complete();
+  });
+
+  Future<void> endByApp(String result, {bool missed = false}) async {
+    CallLog.endedByApp.add(params.id);
+    if (!accepted) CallLog.set(logId, {'res': result});
+    await FlutterCallkitIncoming.endCall(params.id);
+    if (missed && !accepted) await _showMissedCall(params);
+  }
+
   try {
     // АлХиТех: пока телефон звонит, следим, не положили ли трубку. Связь на
     // телефоне может пропасть, поэтому ошибка сети больше не обрывает мелодию,
     // а звонок завершаем только когда сервер дважды подряд подтвердил, что
     // звонка больше нет. Раньше одна осечка связи глушила звук.
     var endedConfirmations = 0;
-    while (DateTime.now().isBefore(timeoutDateTime)) {
+    var seenActive = room.hasActiveMatrixRtcCall;
+    while (DateTime.now().isBefore(timeoutDateTime) && !settled.isCompleted) {
       try {
-        await event.room.client
-            .oneShotSync()
-            .timeout(const Duration(seconds: 25));
+        await Future.any([
+          // Второе подтверждение просим сразу, не дожидаясь новостей:
+          // иначе телефон звонил бы ещё до полуминуты впустую.
+          room.client
+              .oneShotSync(
+                timeout: endedConfirmations == 0
+                    ? null
+                    : const Duration(seconds: 1),
+              )
+              .timeout(const Duration(seconds: 25)),
+          settled.future,
+        ]);
       } catch (e) {
         Logs().w('Unable to check the call while ringing', e);
         await Future.delayed(const Duration(seconds: 2));
         continue;
       }
-      if (!event.room.hasActiveMatrixRtcCall) {
-        endedConfirmations++;
-        if (endedConfirmations >= 2) {
-          Logs().i('The other party has ended the call');
-          await FlutterCallkitIncoming.endCall(params.id);
-          break;
-        }
-        await Future.delayed(const Duration(seconds: 2));
-        continue;
-      }
-      endedConfirmations = 0;
-      if (event.room.ownMatrixRtcMembership != null) {
+      if (settled.isCompleted) break;
+      if (room.ownMatrixRtcMembership != null) {
         Logs().d('User has joined the call.');
         break;
       }
-      if (event.room.getActiveMatrixRtcMembers().any(
-        (member) =>
-            member.senderId == event.room.client.userID! &&
-            member.deviceId != event.room.client.deviceID!,
-      )) {
+      if (_answeredElsewhere(event, room)) {
         Logs().i('User has accepted the call on a different device');
-        await FlutterCallkitIncoming.endCall(params.id);
+        await endByApp('elsewhere');
         break;
       }
+      if (room.hasActiveMatrixRtcCall) {
+        seenActive = true;
+      } else if (seenActive || _callerHasLeft(event, room)) {
+        endedConfirmations++;
+        if (endedConfirmations >= 2) {
+          Logs().i('The other party has ended the call');
+          await endByApp('cancelled', missed: true);
+          break;
+        }
+        await Future.delayed(const Duration(seconds: 1));
+        continue;
+      } else {
+        // Данных о звонке ещё нет (связь только поднимается) — ждём.
+        await Future.delayed(const Duration(seconds: 1));
+      }
+      endedConfirmations = 0;
     }
   } finally {
     await ForegroundServices.stopService('incoming_call');
   }
+}
+
+/// Следит за кнопками на экране звонка через список звонков плагина: он
+/// обновляется и тогда, когда сам чат закрыт и событий не слушает.
+/// Возвращает «accepted», «declined», «missed» или null, если неизвестно.
+Future<String?> _watchCallButtons(String callId, DateTime timeoutAt) async {
+  var seen = false;
+  final giveUpAt = timeoutAt.add(const Duration(seconds: 5));
+  while (DateTime.now().isBefore(giveUpAt)) {
+    await Future.delayed(const Duration(milliseconds: 700));
+    try {
+      final call = (await FlutterCallkitIncoming.activeCalls())
+          .firstWhereOrNull((call) => call.id == callId);
+      if (call == null) {
+        if (!seen) continue;
+        // Кнопку нажали или вышло время: по часам видно, что из двух.
+        final timedOut = DateTime.now().isAfter(
+          timeoutAt.subtract(const Duration(seconds: 2)),
+        );
+        return timedOut ? 'missed' : 'declined';
+      }
+      seen = true;
+      if (call.isAccepted) return 'accepted';
+    } catch (e) {
+      Logs().w('Unable to read active calls', e);
+    }
+  }
+  return seen ? 'missed' : null;
 }
 
 Future<void> cancelNotificationsOnSync(

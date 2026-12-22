@@ -53,7 +53,7 @@ SHARE_LIMIT_PAIR = int(os.environ.get("SHARE_LIMIT_PAIR", "3"))    # звонк�
 HEX64 = re.compile(r"^[0-9a-f]{64}$")
 REPORTS = os.environ.get("REPORTS", "/data/reports")
 STORE_KEY = os.environ.get("STORE_KEY", "alchetech-store-v1")
-MAX_REPORT = 32 * 1024
+MAX_REPORT = 96 * 1024
 
 _lock = threading.Lock()
 _tokens = {}      # токен -> (время, ок)
@@ -122,6 +122,7 @@ def save_report(user, report):
     report = dict(report)
     report["user"] = user
     report["received"] = time.strftime("%Y-%m-%d %H:%M:%S")
+    report["receivedAt"] = round(time.time(), 1)
     dev = str(report.get("deviceId") or "device")[:40]
     name = "%s__%s.json" % (_safe_name(user), re.sub(r"[^A-Za-z0-9_-]", "_", dev))
     tmp = os.path.join(REPORTS, name + ".tmp")
@@ -192,6 +193,259 @@ def print_reports(who=None):
             len(r.get("errors", []) or [])))
     print()
     print("Подробно по одному: docker exec alchetech-av python /app/av.py report <логин>")
+    print("Звонки и уведомления: docker exec alchetech-av python /app/av.py stats")
+
+
+# ---------- Сводка по звонкам и уведомлениям ----------
+
+def _read_history():
+    """Все отчёты чата по порядку: старая история, новая, последние файлы.
+
+    Отдаём по одному, а не списком: у контейнера всего 128 МБ памяти."""
+    for name in ("history.jsonl.old", "history.jsonl"):
+        try:
+            with open(os.path.join(REPORTS, name), encoding="utf-8") as f:
+                for line in f:
+                    try:
+                        r = json.loads(line)
+                    except ValueError:
+                        continue
+                    if isinstance(r, dict) and r.get("source") != "store":
+                        yield r
+        except OSError:
+            continue
+    try:
+        names = sorted(n for n in os.listdir(REPORTS) if n.endswith(".json"))
+    except OSError:
+        return
+    for n in names:
+        try:
+            with open(os.path.join(REPORTS, n), encoding="utf-8") as f:
+                r = json.load(f)
+        except (OSError, ValueError):
+            continue
+        if isinstance(r, dict) and r.get("source") != "store":
+            yield r
+
+
+def _num(v):
+    return v if isinstance(v, (int, float)) and not isinstance(v, bool) else None
+
+
+def _median(values):
+    v = sorted(x for x in values if x is not None)
+    if not v:
+        return None
+    m = len(v) // 2
+    return v[m] if len(v) % 2 else (v[m - 1] + v[m]) / 2
+
+
+def _sec(v):
+    if v is None:
+        return "—"
+    if abs(v) < 60:
+        return "%.1f с" % v
+    if abs(v) < 3600:
+        return "%.0f мин" % (v / 60)
+    return "%.1f ч" % (v / 3600)
+
+
+def _collect(days):
+    """Собирает журналы всех телефонов: повторы из разных отчётов убирает."""
+    since = time.time() - days * 86400
+    devices = {}
+    for r in _read_history():
+        key = (r.get("user"), r.get("deviceId"))
+        d = devices.setdefault(key, {"calls": {}, "pushes": {}, "last": {}})
+        d["last"] = r
+        # Насколько спешат часы телефона относительно сервера.
+        skew = 0.0
+        sent, got = _num(r.get("collectedAtMs")), _num(r.get("receivedAt"))
+        if sent is not None and got is not None:
+            skew = sent / 1000 - got
+            if abs(skew) < 3:   # обычное время доставки отчёта
+                skew = 0.0
+        for c in r.get("calls") or []:
+            if not isinstance(c, dict) or (_num(c.get("t")) or 0) < since:
+                continue
+            c = dict(c)
+            if _num(c.get("push")) is not None:
+                c["push"] = c["push"] - skew
+            d["calls"][c.get("id")] = c
+        for p in r.get("pushes") or []:
+            if not isinstance(p, dict) or (_num(p.get("t")) or 0) < since:
+                continue
+            p = dict(p)
+            if _num(p.get("d")) is not None:
+                p["d"] = p["d"] - skew
+            d["pushes"][(p.get("t"), p.get("k"), p.get("ms"))] = p
+    return devices
+
+
+_RES = {
+    "answered": "ответил", "accepted": "принял", "declined": "отклонил",
+    "missed": "не взял трубку", "cancelled": "звонящий положил трубку",
+    "late": "пришёл поздно", "elsewhere": "ответил на другом устройстве",
+    "noanswer": "не ответили", "failed": "ошибка", "ringing": "мелодия оборвалась",
+    "calling": "оборвался вызов",
+}
+
+
+def _problems(d):
+    """Что на этом телефоне мешает звонкам, простыми словами."""
+    r, out = d["last"], []
+    perm, st = r.get("permissions") or {}, r.get("state") or {}
+    if perm.get("notifications") is False:
+        out.append("уведомления запрещены")
+    if perm.get("fullScreen") is False:
+        out.append("нет разрешения «звонок на весь экран»")
+    if perm.get("battery") is False:
+        out.append("чату ограничена батарея")
+    if st.get("bgRestricted"):
+        out.append("телефон запретил чату работать в фоне")
+    if (_num(st.get("bucket")) or 0) >= 40:
+        out.append("Android считает чат редко нужным и будит его с задержкой")
+    if st.get("saver"):
+        out.append("включено энергосбережение")
+    if st.get("dataSaver"):
+        out.append("включена экономия трафика")
+    if st.get("dnd"):
+        out.append("режим «Не беспокоить»")
+    if st.get("ringer") in ("без звука", "вибрация"):
+        out.append("звук звонка выключен (%s)" % st["ringer"])
+    vol, top = _num(st.get("ringVolume")), _num(st.get("ringVolumeMax"))
+    if vol is not None and top and st.get("ringer") == "обычный" and vol * 3 <= top:
+        out.append("тихая мелодия: %d из %d" % (vol, top))
+    if st.get("miuiAutoStart") is False:
+        out.append("Xiaomi: выключен автозапуск")
+    if st.get("miuiLockScreen") is False:
+        out.append("Xiaomi: запрещён показ на экране блокировки")
+    if st and r.get("platform") == "android" and not st.get("gms"):
+        out.append("не найдены сервисы Google: уведомления могут не приходить")
+    if r.get("platform") == "android" and r.get("pushers") == []:
+        out.append("телефон не зарегистрирован для уведомлений")
+    week = time.time() - 7 * 86400
+    kills = [e for e in st.get("exits") or [] if isinstance(e, dict)
+             and (_num(e.get("t")) or 0) > week
+             and str(e.get("why", "")).startswith(("закрыт", "нехватка"))]
+    if len(kills) >= 3:
+        out.append("система часто закрывает чат: %d раз за неделю" % len(kills))
+    late = [p for p in d["pushes"].values() if (_num(p.get("d")) or 0) > 60]
+    if len(late) >= 3:
+        out.append("уведомления опаздывают: %d раз больше минуты" % len(late))
+    broken = [c for c in d["calls"].values() if c.get("res") == "ringing"
+              and time.time() - (_num(c.get("t")) or 0) > 300]
+    if broken:
+        out.append("мелодия обрывалась сама: %d раз" % len(broken))
+    return out
+
+
+def print_stats(days=7):
+    devices = _collect(days)
+    if not devices:
+        print("Отчётов пока нет.")
+        return
+    fresh = {k: d for k, d in devices.items() if d["calls"] or d["pushes"]}
+    print("Сводка за %d дн. Устройств с журналом: %d из %d." % (
+        days, len(fresh), len(devices)))
+    if not fresh:
+        print("Журнал появится после обновления чата до сборки, которая его ведёт.")
+
+    # 1. Дошёл ли звонок: сверяем номера звонков у звонящего и у собеседника.
+    seen = {}
+    for (user, _), d in devices.items():
+        for c in d["calls"].values():
+            if c.get("dir") == "in" and c.get("ring"):
+                seen.setdefault(c["ring"], []).append(c)
+    outgoing = [c for d in devices.values() for c in d["calls"].values()
+                if c.get("dir") == "out" and c.get("ring")]
+    reached = [c for c in outgoing if c["ring"] in seen]
+    rung = [c for c in outgoing if any(_num(s.get("show")) is not None
+                                       for s in seen.get(c["ring"], []))]
+    print()
+    print("== Доходят ли звонки ==")
+    print("Позвонили: %d. Отметились на телефоне собеседника: %d, зазвонили: %d." % (
+        len(outgoing), len(reached), len(rung)))
+    if len(reached) < len(outgoing):
+        print("Остальные %d: телефон звонка не видел, либо собеседник был за ПК, либо"
+              % (len(outgoing) - len(reached)))
+        print("его телефон ещё не прислал свежий отчёт (отчёт уходит раз в сутки).")
+
+    # 2. Таблица по телефонам.
+    print()
+    print("== По телефонам ==")
+    row = "%-14s %-22s %-6s %-7s %-10s %-10s %-9s %-9s %-10s %-8s %s"
+    print(row % ("логин", "устройство", "сборка", "уведом.", "обычно за", "дольше всех",
+                 "сбоев", "входящих", "звонит за", "соедин.", "обрывов"))
+    order = sorted(devices.items(), key=lambda kv: str(kv[0][0]))
+    for (user, _), d in order:
+        r = d["last"]
+        dev = r.get("device") or {}
+        pushes = [p for p in d["pushes"].values() if p.get("k") != "clear"]
+        delays = [_num(p.get("d")) for p in pushes if _num(p.get("d")) is not None]
+        calls = list(d["calls"].values())
+        incoming = [c for c in calls if c.get("dir") == "in"]
+        # От нажатия «Позвонить» до мелодии: путь уведомления + показ.
+        ring = [c["push"] + c["show"] / 1000 for c in incoming
+                if _num(c.get("push")) is not None and _num(c.get("show")) is not None]
+        conn = [c["conn"] / 1000 for c in calls if _num(c.get("conn")) is not None]
+        drops = sum(int(_num(c.get("rec")) or 0) for c in calls) + \
+            sum(1 for c in calls if c.get("drop"))
+        print(row % (
+            _safe_name(str(user or ""))[:14],
+            ("%s %s" % (dev.get("manufacturer", ""), dev.get("model", ""))).strip()[:22],
+            str((r.get("app") or {}).get("build", ""))[:6],
+            len(pushes), _sec(_median(delays)), _sec(max(delays) if delays else None),
+            sum(1 for p in pushes if p.get("err")), len(incoming),
+            _sec(_median(ring)), _sec(_median(conn)), drops))
+
+    # 3. Уведомления при выключенном экране и во сне — самое трудное место.
+    print()
+    print("== Когда экран выключен ==")
+    any_row = False
+    for (user, _), d in order:
+        off = [_num(p.get("d")) for p in d["pushes"].values()
+               if p.get("screen") is False and _num(p.get("d")) is not None]
+        if not off:
+            continue
+        any_row = True
+        print("%-14s уведомлений: %d, обычно за %s, дольше всех %s" % (
+            _safe_name(str(user or ""))[:14], len(off), _sec(_median(off)), _sec(max(off))))
+    if not any_row:
+        print("Данных пока нет.")
+
+    # 4. Чем кончались звонки.
+    print()
+    print("== Чем кончались звонки ==")
+    for title, way in (("Входящие", "in"), ("Исходящие", "out")):
+        count = {}
+        for d in devices.values():
+            for c in d["calls"].values():
+                if c.get("dir") == way:
+                    name = _RES.get(c.get("res"), "неизвестно")
+                    count[name] = count.get(name, 0) + 1
+        print("%s: %s" % (title, ", ".join("%s — %d" % kv for kv in sorted(
+            count.items(), key=lambda kv: -kv[1])) or "нет"))
+    nets = {}
+    for d in devices.values():
+        for c in d["calls"].values():
+            n = nets.setdefault(str(c.get("net") or "?"), [0, 0])
+            n[0] += 1
+            n[1] += c.get("res") == "failed"
+    if nets:
+        print("По сети: " + ", ".join("%s — %d (ошибок %d)" % (k, v[0], v[1])
+                                      for k, v in sorted(nets.items())))
+
+    # 5. Что поправить.
+    print()
+    print("== На что обратить внимание ==")
+    clean = True
+    for (user, _), d in order:
+        for text in _problems(d):
+            clean = False
+            print("%-14s %s" % (_safe_name(str(user or ""))[:14], text))
+    if clean:
+        print("Замечаний нет.")
 
 
 def rate_ok(token):
@@ -432,6 +686,10 @@ if __name__ == "__main__":
     import sys
     if len(sys.argv) > 1 and sys.argv[1] == "report":
         print_reports(sys.argv[2] if len(sys.argv) > 2 else None)
+        sys.exit(0)
+    if len(sys.argv) > 1 and sys.argv[1] == "stats":
+        arg = sys.argv[2] if len(sys.argv) > 2 else "7"
+        print_stats(int(arg) if arg.isdigit() and int(arg) > 0 else 7)
         sys.exit(0)
     log("alchetech-av on port", PORT, "| MalwareBazaar:", bool(MB_AUTH_KEY),
         "| blocklist:", len(load_blocklist()),

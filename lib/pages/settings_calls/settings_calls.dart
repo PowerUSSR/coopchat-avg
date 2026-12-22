@@ -5,6 +5,7 @@ import 'dart:convert';
 
 import 'package:fluffychat/config/setting_keys.dart';
 import 'package:fluffychat/utils/android_system.dart';
+import 'package:fluffychat/utils/auto_start_guide.dart';
 import 'package:fluffychat/utils/device_report.dart';
 import 'package:fluffychat/utils/platform_infos.dart';
 import 'package:fluffychat/widgets/matrix.dart';
@@ -28,6 +29,7 @@ class _SettingsCallsState extends State<SettingsCalls>
   bool? _notifications;
   bool? _battery;
   bool _testScheduled = false;
+  Map<String, Object?> _state = const {};
 
   @override
   void initState() {
@@ -55,12 +57,34 @@ class _SettingsCallsState extends State<SettingsCalls>
       CallSetupStatus.notifications(),
       AndroidSystem.isIgnoringBatteryOptimizations(),
     ]);
+    final state = await AndroidSystem.fullState();
     if (!mounted) return;
     setState(() {
+      _state = state;
       _fullScreen = results[0];
       _notifications = results[1];
       _battery = results[2];
     });
+  }
+
+  /// Почему звонок могут не услышать: беззвучный режим, «Не беспокоить»
+  /// или слишком тихая мелодия. null — всё в порядке.
+  String? get _soundProblem {
+    if (_state['dnd'] == true) {
+      return 'Включён режим «Не беспокоить»: звонки приходят без звука.';
+    }
+    if (_state['ringer'] == 'без звука') {
+      return 'Телефон в беззвучном режиме.';
+    }
+    if (_state['ringer'] == 'вибрация') {
+      return 'Телефон только вибрирует, мелодии звонка не будет.';
+    }
+    final volume = _state['ringVolume'];
+    final max = _state['ringVolumeMax'];
+    if (volume is int && max is int && max > 0 && volume * 3 <= max) {
+      return 'Громкость звонка $volume из $max — из кармана можно не услышать.';
+    }
+    return null;
   }
 
   Future<void> _testCall() async {
@@ -81,7 +105,10 @@ class _SettingsCallsState extends State<SettingsCalls>
         handle: 'Аудиозвонок · АлХиТех Чат',
         type: 0,
         duration: 30000,
-        extra: {'alchetechTest': true},
+        extra: {
+          'alchetechTest': true,
+          'at': DateTime.now().millisecondsSinceEpoch.toString(),
+        },
         missedCallNotification: const NotificationParams(
           showNotification: false,
         ),
@@ -157,34 +184,37 @@ class _SettingsCallsState extends State<SettingsCalls>
                   text: 'Без ограничений батареи, чтобы Android не «усыплял» чат',
                   onEnable: AndroidSystem.requestIgnoreBatteryOptimizations,
                 ),
-                const SizedBox(height: 4),
-                Container(
-                  padding: const EdgeInsets.all(14),
-                  decoration: BoxDecoration(
-                    color: const Color(0xFFFFF4DE),
-                    border: Border.all(color: const Color(0xFFF0D9A8)),
-                    borderRadius: BorderRadius.circular(18),
+                if (AutoStartGuide.forVendor(_state['vendor']) case final guide?)
+                  _HintCard(
+                    title: guide.title,
+                    text: guide.text,
+                    button: 'Открыть настройки',
+                    onPressed: AndroidSystem.openAutoStart,
+                    secondButton: guide.extraButton,
+                    onSecondPressed: AndroidSystem.openAppPermissions,
                   ),
-                  child: const Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text(
-                        'Samsung',
-                        style: TextStyle(
-                          fontWeight: FontWeight.w500,
-                          color: Color(0xFF5C3B00),
-                        ),
-                      ),
-                      SizedBox(height: 4),
-                      Text(
+                if (_soundProblem case final problem?)
+                  _HintCard(
+                    title: 'Звонок может быть не слышен',
+                    text: problem,
+                    button: 'Настройки звука',
+                    onPressed: AndroidSystem.openSoundSettings,
+                  ),
+                if (_state['saver'] == true)
+                  const _HintCard(
+                    title: 'Включено энергосбережение',
+                    text:
+                        'В этом режиме Android задерживает уведомления. Если '
+                        'ждёте важный звонок, выключите его в шторке сверху.',
+                  ),
+                if (_state['vendor'] == 'samsung')
+                  const _HintCard(
+                    title: 'Samsung',
+                    text:
                         'Настройки → Уведомления → Стиль всплывающих '
                         'уведомлений → «Подробно». Иначе плашка сверху может '
                         'не показываться.',
-                        style: TextStyle(color: Color(0xFF5C3B00)),
-                      ),
-                    ],
                   ),
-                ),
                 const SizedBox(height: 24),
                 FilledButton(
                   onPressed: _testScheduled ? null : _testCall,
@@ -204,6 +234,71 @@ class _SettingsCallsState extends State<SettingsCalls>
                 const _ReportSection(),
               ],
             ),
+    );
+  }
+}
+
+/// Жёлтая подсказка с кнопкой, которая сразу открывает нужный экран.
+class _HintCard extends StatelessWidget {
+  final String title;
+  final String text;
+  final String? button;
+  final Future<void> Function()? onPressed;
+  final String? secondButton;
+  final Future<void> Function()? onSecondPressed;
+
+  const _HintCard({
+    required this.title,
+    required this.text,
+    this.button,
+    this.onPressed,
+    this.secondButton,
+    this.onSecondPressed,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    const color = Color(0xFF5C3B00);
+    final button = this.button;
+    final secondButton = this.secondButton;
+    return Container(
+      margin: const EdgeInsets.only(bottom: 12),
+      padding: const EdgeInsets.all(14),
+      decoration: BoxDecoration(
+        color: const Color(0xFFFFF4DE),
+        border: Border.all(color: const Color(0xFFF0D9A8)),
+        borderRadius: BorderRadius.circular(18),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(
+            title,
+            style: const TextStyle(fontWeight: FontWeight.w500, color: color),
+          ),
+          const SizedBox(height: 4),
+          Text(text, style: const TextStyle(color: color)),
+          if (button != null) ...[
+            const SizedBox(height: 10),
+            Wrap(
+              spacing: 8,
+              runSpacing: 8,
+              children: [
+                FilledButton(
+                  onPressed: () => onPressed?.call(),
+                  child: Text(button),
+                ),
+                if (secondButton != null)
+                  OutlinedButton(
+                    style: OutlinedButton.styleFrom(foregroundColor: color),
+                    onPressed: () => onSecondPressed?.call(),
+                    child: Text(secondButton),
+                  ),
+              ],
+            ),
+          ],
+        ],
+      ),
     );
   }
 }
@@ -358,10 +453,11 @@ class _ReportSectionState extends State<_ReportSection> {
               onChanged: _setAuto,
               title: const Text('Отправлять технический отчёт'),
               subtitle: const Text(
-                'Модель устройства, версия приложения, разрешения и последние '
-                'ошибки звонков и уведомлений. Помогает администратору '
-                'настроить чат под ваш телефон. Переписка, контакты и '
-                'местоположение не отправляются.',
+                'Модель и состояние телефона, версия приложения, разрешения, '
+                'журнал последних звонков и уведомлений: когда были, сколько '
+                'шли, дошли ли, были ли ошибки. Помогает администратору '
+                'настроить чат под ваш телефон. Переписка, контакты, '
+                'длительность разговоров и местоположение не отправляются.',
               ),
             ),
             const SizedBox(height: 8),

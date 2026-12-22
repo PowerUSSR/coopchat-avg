@@ -9,9 +9,13 @@ import 'dart:typed_data';
 import 'package:async/async.dart';
 import 'package:collection/collection.dart';
 import 'package:fluffychat/config/setting_keys.dart';
+import 'package:fluffychat/utils/call_log.dart';
 import 'package:fluffychat/utils/matrix_live_kit_calls/call_keys_event_content.dart';
 import 'package:fluffychat/utils/matrix_live_kit_calls/matrix_live_kit_call_member.dart';
 import 'package:matrix/matrix.dart' hide Result;
+
+/// АлХиТех: сколько звонит телефон собеседника.
+const callRingLifetime = Duration(seconds: 60);
 
 extension MatrixRtcClientExtension on Client {
   Future<List<String>> getLiveKitServiceUrls() async {
@@ -295,7 +299,20 @@ extension MatrixRtcRoomExtension on Room {
     if (!hasActiveMatrixRtcCall) {
       final dmUserId = directChatMatrixID;
       if (dmUserId != null) {
-        await sendRtcNotification(type: .ring, userIds: [dmUserId]);
+        // АлХиТех: звоним минуту, а не 30 секунд (как WhatsApp), и сразу
+        // пишем, аудио это или видео: телефону собеседника не нужно
+        // выяснять это у сервера, и он звонит на секунду-другую раньше.
+        CallLog.lastSentRingId = null;
+        CallLog.lastSentRingId = await sendEvent({
+          ...RtcNotificationContent.create(
+            type: .ring,
+            lifetime: callRingLifetime,
+          ).toJson(),
+          'm.mentions': {
+            'user_ids': [dmUserId],
+          },
+          'm.call.intent': intent.name,
+        }, type: RtcNotificationContent.eventType);
       } else {
         await sendRtcNotification(type: .notification, mentionRoom: true);
       }

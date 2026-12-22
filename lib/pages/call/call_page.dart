@@ -41,11 +41,16 @@ class CallPage extends StatelessWidget {
         if (viewModel.remoteHungUp) {
           viewModel.remoteHungUp = false;
           final declined = viewModel.remoteDeclined;
+          final noAnswer = viewModel.remoteNoAnswer;
           WidgetsBinding.instance.addPostFrameCallback((_) {
             if (!context.mounted) return;
             if (declined) {
               ScaffoldMessenger.maybeOf(context)?.showSnackBar(
                 const SnackBar(content: Text('Собеседник отклонил звонок')),
+              );
+            } else if (noAnswer) {
+              ScaffoldMessenger.maybeOf(context)?.showSnackBar(
+                const SnackBar(content: Text('Собеседник не отвечает')),
               );
             }
             viewModel.close(context);

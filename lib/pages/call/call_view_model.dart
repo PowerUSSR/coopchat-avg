@@ -9,6 +9,7 @@ import 'dart:math';
 
 import 'package:collection/collection.dart';
 import 'package:fluffychat/utils/call_decline.dart';
+import 'package:fluffychat/utils/call_log.dart';
 import 'package:fluffychat/l10n/l10n.dart';
 import 'package:fluffychat/utils/android_system.dart';
 import 'package:fluffychat/utils/device_report.dart';
@@ -230,10 +231,14 @@ class CallViewModel extends ValueNotifier<CallViewModelState> {
       _loadCallUsers();
       if (waitForOtherSide) {
         waitForOtherSide = false;
+        _noAnswerTimer?.cancel();
+        // Через сколько ответили: от нажатия «Позвонить».
+        _log({'res': 'answered', 'wait': _callWatch.elapsedMilliseconds});
         await _audioPlayer.stop();
         final callKitId = this.callKitId;
         if (callKitId != null) {
           await FlutterCallkitIncoming.setCallConnected(callKitId);
+          _applyVideoSpeaker();
         }
       }
       _playJoinSound();
@@ -269,6 +274,7 @@ class CallViewModel extends ValueNotifier<CallViewModelState> {
       Logs().e('LiveKit E2EE Error', event);
     });
 
+    _watchConnection(liveKitRoom);
     liveKitRoom.addListener(notifyListeners);
     liveKitRoom.addListener(_updateProximity);
 
@@ -370,6 +376,65 @@ class CallViewModel extends ValueNotifier<CallViewModelState> {
   bool remoteDeclined = false;
   StreamSubscription? _declineSub;
 
+  /// Собеседник не взял трубку, пока звонил его телефон.
+  bool remoteNoAnswer = false;
+  Timer? _noAnswerTimer;
+
+  /// Запись в журнале звонков для технического отчёта.
+  String? _logId;
+  int _reconnects = 0;
+  int _worstQuality = 9;
+  bool _soundLogged = false;
+  final _callWatch = Stopwatch();
+
+  void _log(Map<String, Object?> data) => CallLog.set(_logId, data);
+
+  /// Что происходит со связью во время звонка: обрывы, плохое качество,
+  /// через сколько пошёл звук собеседника.
+  void _watchConnection(lk.Room liveKitRoom) {
+    liveKitRoom.events.on<lk.RoomReconnectingEvent>((_) {
+      _log({'rec': ++_reconnects});
+    });
+    liveKitRoom.events.on<lk.RoomResumingEvent>((_) {
+      _log({'rec': ++_reconnects});
+    });
+    liveKitRoom.events.on<lk.RoomDisconnectedEvent>((event) {
+      final reason = event.reason;
+      if (_closed || reason == null || reason == .clientInitiated) return;
+      _log({'drop': reason.name});
+    });
+    liveKitRoom.events.on<lk.ParticipantConnectionQualityUpdatedEvent>((event) {
+      if (event.participant is! lk.LocalParticipant) return;
+      final quality = event.connectionQuality;
+      if (quality == .unknown || quality.index >= _worstQuality) return;
+      _worstQuality = quality.index;
+      _log({'q': quality.name});
+    });
+    liveKitRoom.events.on<lk.TrackSubscribedEvent>((event) {
+      if (_soundLogged || event.track is! lk.RemoteAudioTrack) return;
+      _soundLogged = true;
+      _log({'sound': _callWatch.elapsedMilliseconds});
+    });
+  }
+
+  /// Не отвечают дольше минуты — заканчиваем сами, как обычный телефон.
+  /// Если собеседник как раз принял и соединяется, даём ему ещё время.
+  void _startNoAnswerTimer([Duration delay = const Duration(seconds: 70)]) {
+    _noAnswerTimer?.cancel();
+    _noAnswerTimer = Timer(delay, () {
+      if (!waitForOtherSide || _closed) return;
+      if (delay.inSeconds > 30 && room.getActiveMatrixRtcMembers().length > 1) {
+        _startNoAnswerTimer(const Duration(seconds: 25));
+        return;
+      }
+      waitForOtherSide = false;
+      remoteNoAnswer = true;
+      remoteHungUp = true;
+      _log({'res': 'noanswer'});
+      notifyListeners();
+    });
+  }
+
   /// Звонок один на один: личный чат или комната ровно из двух человек.
   bool get _isOneToOne =>
       room.isDirectChat ||
@@ -413,8 +478,24 @@ class CallViewModel extends ValueNotifier<CallViewModelState> {
         );
       }
 
+      // АлХиТех: запись для технического отчёта.
+      _callWatch
+        ..reset()
+        ..start();
+      final kind = {
+        'kind': intent == .video ? 'video' : 'audio',
+        if (!_isOneToOne) 'group': true,
+      };
+      if (room.hasActiveMatrixRtcCall) {
+        _logId = await CallLog.answer(room.id, kind);
+      } else {
+        _logId = CallLog.start({'dir': 'out', ...kind});
+      }
+      CallLog.setNetwork(_logId!);
+
       timeline = await room.getTimeline(onInsert: _onNewTimelineEvent);
       final credentials = await room.joinMatrixRtcCall(intent: intent);
+      if (playWaitingSound) _log({'ring': CallLog.lastSentRingId});
       // АлХиТех: трубку положили, пока звонок ещё создавался. Запись
       // «я в звонке» уже ушла на сервер — убираем её, иначе у собеседника
       // продолжает звонить телефон.
@@ -499,6 +580,8 @@ class CallViewModel extends ValueNotifier<CallViewModelState> {
       }
       if (playWaitingSound) {
         waitForOtherSide = true;
+        _log({'res': 'calling', 'conn': connectWatch.elapsedMilliseconds});
+        _startNoAnswerTimer();
         _playWaitingSound();
         // АлХиТех: собеседник нажал «Отклонить» — завершаем звонок сразу.
         _declineSub ??= CallDecline.onDeclined(room).listen((_) {
@@ -506,12 +589,16 @@ class CallViewModel extends ValueNotifier<CallViewModelState> {
           waitForOtherSide = false;
           remoteDeclined = true;
           remoteHungUp = true;
+          _noAnswerTimer?.cancel();
+          _log({'res': 'declined'});
           notifyListeners();
         });
       } else {
+        _log({'res': 'answered', 'conn': connectWatch.elapsedMilliseconds});
         final callKitId = this.callKitId;
         if (callKitId != null) {
           await FlutterCallkitIncoming.setCallConnected(callKitId);
+          _applyVideoSpeaker();
         }
         _playJoinSound();
       }
@@ -528,6 +615,11 @@ class CallViewModel extends ValueNotifier<CallViewModelState> {
         return;
       }
       Logs().e('Error while connecting', e, s);
+      final text = e.toString();
+      await CallLog.set(_logId, {
+        'res': 'failed',
+        'err': text.length > 120 ? text.substring(0, 120) : text,
+      });
       DeviceReport.logError('call', e, client: room.client);
       value.error = e;
       // Camera or microphone permission denied by the user.
@@ -548,6 +640,9 @@ class CallViewModel extends ValueNotifier<CallViewModelState> {
   }
 
   Future<void> close(BuildContext context) async {
+    _noAnswerTimer?.cancel();
+    // Положили трубку, не дождавшись ответа.
+    if (waitForOtherSide) _log({'res': 'cancelled'});
     _closed = true;
     _proximityOn = false;
     AndroidSystem.setProximity(false);
@@ -589,6 +684,7 @@ class CallViewModel extends ValueNotifier<CallViewModelState> {
     _onCallEncryptionKeysSub?.cancel();
     _onCallMembersChanged?.cancel();
     _declineSub?.cancel();
+    _noAnswerTimer?.cancel();
     _resendCallMemberState?.cancel();
     timeline?.cancelSubscriptions();
     value.localVideoTrack?.dispose();
@@ -757,7 +853,7 @@ class CallViewModel extends ValueNotifier<CallViewModelState> {
     // force: на части телефонов без него звук остаётся в динамике у уха.
     await lk.AudioManager.instance.setSpeakerOutputPreferred(on, force: on);
     // Второй путь, напрямую через Android.
-    var applied = await AndroidSystem.setSpeaker(on);
+    var applied = await AndroidSystem.setSpeaker(on, callId: callKitId);
     if (applied == false) {
       DeviceReport.logError('speaker', 'Не удалось переключить динамик на $on');
     }
@@ -765,11 +861,11 @@ class CallViewModel extends ValueNotifier<CallViewModelState> {
     // поэтому через полсекунды проверяем, куда звук ушёл на самом деле,
     // и при расхождении пробуем ещё раз.
     await Future.delayed(const Duration(milliseconds: 500));
-    var state = await AndroidSystem.audioState();
+    var state = await AndroidSystem.audioState(callId: callKitId);
     if (_speakerMismatch(state, on)) {
-      applied = await AndroidSystem.setSpeaker(on);
+      applied = await AndroidSystem.setSpeaker(on, callId: callKitId);
       await Future.delayed(const Duration(milliseconds: 500));
-      state = await AndroidSystem.audioState();
+      state = await AndroidSystem.audioState(callId: callKitId);
     }
     DeviceReport.logAudio({
       ...state,
@@ -780,6 +876,26 @@ class CallViewModel extends ValueNotifier<CallViewModelState> {
     });
     _updateProximity();
     notifyListeners();
+  }
+
+  /// АлХиТех: в видеозвонке звук сразу идёт на громкий динамик. Системная
+  /// служба вызовов по умолчанию выводит его к уху, поэтому просим её отдельно.
+  /// Если подключены наушники или гарнитура — не трогаем.
+  Future<void> _applyVideoSpeaker() async {
+    if (!isSpeakerOn) return;
+    // Даём системе отметить вызов как активный.
+    await Future.delayed(const Duration(milliseconds: 500));
+    if (_closed || !isSpeakerOn) return;
+    final state = await AndroidSystem.audioState(callId: callKitId);
+    final available = state['available'];
+    final headset =
+        state['wiredHeadset'] == true ||
+        (available is List &&
+            available.any(
+              (d) => d != 'громкий динамик' && d != 'динамик у уха',
+            ));
+    if (headset) return;
+    await AndroidSystem.setSpeaker(true, callId: callKitId);
   }
 
   /// Звук ушёл не туда, куда просили.
@@ -803,7 +919,10 @@ class CallViewModel extends ValueNotifier<CallViewModelState> {
     // только когда значение действительно поменялось.
     if (on == _proximityOn) return;
     _proximityOn = on;
-    AndroidSystem.setProximity(on);
+    AndroidSystem.setProximity(on).then((held) {
+      // 1 — датчик включился, 0 — телефон отказал. Видно в отчёте.
+      if (on) DeviceReport.logMetric('proximityHeld', held ? 1 : 0);
+    });
     // Пока экраном управляет датчик, нельзя держать экран принудительно
     // включённым: иначе он не погаснет у уха. При видео и громкой связи
     // держим включённым, как раньше — телефон в это время перед глазами.

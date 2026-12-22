@@ -9,7 +9,9 @@ import 'dart:async';
 
 import 'package:collection/collection.dart';
 import 'package:cross_file/cross_file.dart';
+import 'package:fluffychat/utils/auto_start_guide.dart';
 import 'package:fluffychat/utils/call_decline.dart';
+import 'package:fluffychat/utils/call_log.dart';
 import 'package:fluffychat/config/app_config.dart';
 import 'package:fluffychat/config/themes.dart';
 import 'package:fluffychat/l10n/l10n.dart';
@@ -120,6 +122,9 @@ class ChatListController extends State<ChatList>
         break;
       case CallEventActionCallDecline():
         // АлХиТех: отклонили на экране звонка — сообщаем звонящему.
+        // Звонок убрали мы сами (звонящий положил трубку или ответили на
+        // другом устройстве) — это не отказ.
+        if (CallLog.endedByApp.contains(event.callKitParams.id)) break;
         final declineRoomId = event.callKitParams.extra?.tryGet<String>(
           'roomId',
         );
@@ -127,6 +132,14 @@ class ChatListController extends State<ChatList>
             ? null
             : Matrix.of(context).client.getRoomById(declineRoomId);
         if (declineRoom != null) CallDecline.send(declineRoom);
+        break;
+      case CallEventActionCallCallback():
+        // АлХиТех: «Перезвонить» в уведомлении о пропущенном звонке.
+        final missed = await CallLog.roomOf(event.id);
+        if (missed == null || !mounted) break;
+        context.go(
+          '/rooms/${missed.roomId}?client=${missed.clientName}&action=call',
+        );
         break;
       case CallEventActionCallEnded():
         final roomId = event.callKitParams.extra?.tryGet<String>('roomId');
@@ -404,6 +417,24 @@ class ChatListController extends State<ChatList>
     }
   }
 
+  /// АлХиТех: чат открылся кнопкой «Принять» — продолжаем этот звонок.
+  /// Раньше так открывался любой звонок из списка: ещё не принятый или
+  /// забытый с прошлого раза, если Android закрыл чат посреди вызова.
+  void _resumeAcceptedCall(List<CallKitParams> calls) {
+    if (!mounted || Matrix.of(context).activeCallRoomId.value != null) return;
+    final now = DateTime.now().millisecondsSinceEpoch;
+    for (final call in calls) {
+      final at = int.tryParse(call.extra?['at']?.toString() ?? '') ?? 0;
+      if (now - at < 3 * 60 * 1000) {
+        if (!call.isAccepted) continue; // ещё звонит — решает человек
+        _joinCallWith(call);
+        return;
+      }
+      CallLog.endedByApp.add(call.id);
+      FlutterCallkitIncoming.endCall(call.id);
+    }
+  }
+
   void _joinCallWith(CallKitParams params) {
     // АлХиТех: тестовый звонок из «Настройки → Звонки».
     if (params.extra?['alchetechTest'] == true) {
@@ -482,6 +513,57 @@ class ChatListController extends State<ChatList>
     }
   }
 
+  /// АлХиТех: автозапуск на телефонах, которые закрывают чат в фоне.
+  /// Huawei, Honor и Xiaomi просим сразу, остальных — только если
+  /// уведомления действительно опаздывают. Не чаще раза в неделю и не
+  /// больше трёх раз; повторно — только если опоздания продолжаются.
+  Future<void> _maybeAskAutoStart() async {
+    if (!PlatformInfos.isAndroid || !mounted) return;
+    final store = Matrix.of(context).store;
+    const askedKey = DeviceReport.autoStartAskedKey;
+    const askedAtKey = 'ru.alchetech.autostart_asked_at';
+    final asked = store.getInt(askedKey) ?? 0;
+    final askedAt = store.getInt(askedAtKey) ?? 0;
+    final now = DateTime.now().millisecondsSinceEpoch ~/ 1000;
+    if (asked >= 3 || now - askedAt < 7 * 24 * 3600) return;
+
+    final state = await AndroidSystem.fullState();
+    final guide = AutoStartGuide.forVendor(state['vendor']);
+    if (guide == null) return;
+    if (asked > 0 || !guide.strict) {
+      if (await PushLog.lateCount(sinceSec: askedAt) < 3) return;
+    }
+    // Не поверх звонка.
+    if (!mounted || Matrix.of(context).activeCallRoomId.value != null) return;
+    await store.setInt(askedKey, asked + 1);
+    await store.setInt(askedAtKey, now);
+    if (!mounted) return;
+    final go = await showDialog<bool>(
+      context: context,
+      builder: (context) => AlertDialog(
+        icon: const Icon(Icons.notifications_active_outlined),
+        title: Text(guide.title),
+        content: Text(guide.text),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(context).pop(false),
+            child: const Text('Позже'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.of(context).pop(true),
+            child: const Text('Открыть настройки'),
+          ),
+        ],
+      ),
+    );
+    if (go != true) return;
+    await AndroidSystem.openAutoStart();
+    // Xiaomi: второй экран разрешений ждёт на странице «Звонки».
+    if (guide.extraButton != null && mounted) {
+      context.go('/rooms/settings/calls');
+    }
+  }
+
   @override
   void didUpdateWidget(covariant ChatList oldWidget) {
     super.didUpdateWidget(oldWidget);
@@ -508,11 +590,8 @@ class ChatListController extends State<ChatList>
       lk.AudioManager.instance.setAudioSessionManagementMode(
         lk.AudioSessionManagementMode.externalCallSystem,
       );
-      FlutterCallkitIncoming.activeCalls().then((calls) {
-        final params = calls.firstOrNull;
-        if (params == null) return;
-        _joinCallWith(params);
-      });
+      CallLog.listeners++;
+      FlutterCallkitIncoming.activeCalls().then(_resumeAcceptedCall);
     }
 
     WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -524,7 +603,7 @@ class ChatListController extends State<ChatList>
           context,
         ).store.getString(_serverStoreNamespace);
         Matrix.of(context).backgroundPush?.setupPush(context);
-        _maybeAskCallSetup();
+        _maybeAskCallSetup().then((_) => _maybeAskAutoStart());
         // АлХиТех: окна FluffyChat про новую версию и пожертвования отключены,
         // обновления проверяет AppUpdateChecker.
       }
@@ -571,6 +650,7 @@ class ChatListController extends State<ChatList>
     _intentDataStreamSubscription?.cancel();
     _intentFileStreamSubscription?.cancel();
     _callEventSubscription?.cancel();
+    if (_callEventSubscription != null) CallLog.listeners--;
     _onRoomTagUpdate?.cancel();
     scrollController.removeListener(_onScroll);
     searchController.dispose();

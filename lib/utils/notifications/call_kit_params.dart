@@ -54,6 +54,8 @@ Future<CallKitParams> buildFluffyChatCallKitParams(
       'roomId': room.id,
       'clientName': room.client.clientName,
       'intent': intent.name,
+      // Когда начался звонок: по нему отличаем свежий от забытого в списке.
+      'at': DateTime.now().millisecondsSinceEpoch.toString(),
     },
     appName: AppSettings.applicationName.value,
     nameCaller: room.getLocalizedDisplayname(),

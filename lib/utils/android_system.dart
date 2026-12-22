@@ -9,6 +9,47 @@ import 'package:matrix/matrix.dart';
 abstract class AndroidSystem {
   static const _channel = MethodChannel('ru.alchetech/system');
 
+  /// Состояние телефона. В отличие от [_channel] работает и без открытого
+  /// окна чата — когда уведомление пришло в фоне.
+  static const _state = MethodChannel('ru.alchetech/state');
+
+  static Future<Map<String, Object?>> _readState(String method) async {
+    if (!PlatformInfos.isAndroid) return const {};
+    try {
+      return await _state
+              .invokeMapMethod<String, Object?>(method)
+              .timeout(const Duration(seconds: 2)) ??
+          const {};
+    } catch (e) {
+      Logs().w('AndroidSystem.$method failed', e);
+      return const {};
+    }
+  }
+
+  /// Экран, сон, экономия батареи, тип сети.
+  static Future<Map<String, Object?>> briefState() => _readState('brief');
+
+  /// То же и ещё: громкость звонка, «Не беспокоить», ограничения фона,
+  /// марка телефона, почему Android закрывал чат.
+  static Future<Map<String, Object?>> fullState() => _readState('full');
+
+  static Future<void> _open(String method) async {
+    if (!PlatformInfos.isAndroid) return;
+    try {
+      await _state.invokeMethod(method);
+    } catch (e) {
+      Logs().w('AndroidSystem.$method failed', e);
+    }
+  }
+
+  /// Системный экран «Автозапуск» (у каждой марки свой).
+  static Future<void> openAutoStart() => _open('openAutoStart');
+
+  /// Xiaomi: «Другие разрешения»; у остальных — страница чата в настройках.
+  static Future<void> openAppPermissions() => _open('openAppPermissions');
+
+  static Future<void> openSoundSettings() => _open('openSoundSettings');
+
   /// Состояние экрана блокировки для слоя звонка:
   ///   true  — окно чата поверх блокировки, телефон заблокирован;
   ///   false — телефон разблокирован, всё как обычно;
@@ -53,22 +94,29 @@ abstract class AndroidSystem {
   }
 
   /// Датчик приближения: во время разговора экран гаснет у уха.
-  static Future<void> setProximity(bool on) async {
-    if (!PlatformInfos.isAndroid) return;
+  /// Возвращает true, если система действительно включила датчик.
+  static Future<bool> setProximity(bool on) async {
+    if (!PlatformInfos.isAndroid) return false;
     try {
-      await _channel.invokeMethod('setProximity', on);
+      return await _channel.invokeMethod<bool>('setProximity', on) ?? false;
     } catch (e) {
       Logs().w('setProximity failed', e);
+      return false;
     }
   }
 
   /// Громкая связь напрямую через Android.
   /// Возвращает true, если Android подтвердил переключение,
   /// false — если отказал, null — если это не Android.
-  static Future<bool?> setSpeaker(bool on) async {
+  /// [callId] — номер звонка в системной службе вызовов: пока звонок в ней
+  /// зарегистрирован, звуком управляет она.
+  static Future<bool?> setSpeaker(bool on, {String? callId}) async {
     if (!PlatformInfos.isAndroid) return null;
     try {
-      return await _channel.invokeMethod<bool>('setSpeaker', on);
+      return await _channel.invokeMethod<bool>('setSpeaker', {
+        'on': on,
+        'callId': callId,
+      });
     } catch (e) {
       Logs().w('setSpeaker failed', e);
       return false;
@@ -76,10 +124,13 @@ abstract class AndroidSystem {
   }
 
   /// Снимок звуковой системы: режим, куда идёт звук, громкости.
-  static Future<Map<String, Object?>> audioState() async {
+  static Future<Map<String, Object?>> audioState({String? callId}) async {
     if (!PlatformInfos.isAndroid) return const {};
     try {
-      return await _channel.invokeMapMethod<String, Object?>('audioState') ??
+      return await _channel.invokeMapMethod<String, Object?>(
+            'audioState',
+            callId,
+          ) ??
           const {};
     } catch (e) {
       Logs().w('audioState failed', e);

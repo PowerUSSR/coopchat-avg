@@ -12,6 +12,8 @@ import android.os.Build
 import android.os.Bundle
 import android.os.PowerManager
 import android.provider.Settings
+import android.telecom.CallAudioState
+import com.hiennv.flutter_callkit_incoming.CallkitConnection
 import io.flutter.plugin.common.MethodChannel
 
 class MainActivity : FlutterFragmentActivity() {
@@ -52,7 +54,49 @@ class MainActivity : FlutterFragmentActivity() {
         } catch (_: Exception) {}
     }
 
-    // АлХиТех: громкая связь напрямую через Android (запасной путь к LiveKit).
+    // АлХиТех: звонок зарегистрирован в системной службе вызовов Android
+    // (Telecom), и пока он идёт, куда выводить звук, решает она. Просьбы через
+    // AudioManager система принимает, но тут же возвращает звук к уху. Поэтому
+    // громкую связь включаем у самого вызова. Возвращает false, если вызова в
+    // системной службе нет: тогда работает обычный путь через AudioManager.
+    @Suppress("DEPRECATION")
+    private fun setTelecomSpeaker(callId: String?, on: Boolean): Boolean {
+        if (callId == null || Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return false
+        return try {
+            val call = CallkitConnection.find(callId) ?: return false
+            val mask = call.callAudioState?.supportedRouteMask ?: 0
+            call.setAudioRoute(
+                when {
+                    on -> CallAudioState.ROUTE_SPEAKER
+                    (mask and CallAudioState.ROUTE_BLUETOOTH) != 0 -> CallAudioState.ROUTE_BLUETOOTH
+                    else -> CallAudioState.ROUTE_WIRED_OR_EARPIECE
+                }
+            )
+            true
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    @Suppress("DEPRECATION")
+    private fun telecomRoute(callId: String?): String {
+        if (callId == null || Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return "нет вызова"
+        return try {
+            val call = CallkitConnection.find(callId) ?: return "нет вызова"
+            when (val route = call.callAudioState?.route) {
+                null -> "неизвестно"
+                CallAudioState.ROUTE_SPEAKER -> "громкий динамик"
+                CallAudioState.ROUTE_EARPIECE -> "динамик у уха"
+                CallAudioState.ROUTE_BLUETOOTH -> "Bluetooth"
+                CallAudioState.ROUTE_WIRED_HEADSET -> "проводные наушники"
+                else -> "код $route"
+            }
+        } catch (e: Exception) {
+            "ошибка: $e"
+        }
+    }
+
+    // АлХиТех: громкая связь через AudioManager — когда системного вызова нет.
     // Возвращает true, если система подтвердила переключение.
     private fun setSpeaker(on: Boolean): Boolean {
         val am = getSystemService(Context.AUDIO_SERVICE) as android.media.AudioManager
@@ -241,11 +285,17 @@ class MainActivity : FlutterFragmentActivity() {
                         }
                         "setProximity" -> {
                             setProximity(call.arguments as? Boolean ?: false)
-                            result.success(null)
+                            // Сработал ли датчик на самом деле — для отчёта.
+                            result.success(proximityLock?.isHeld == true)
                         }
-                        "audioState" -> result.success(audioState())
+                        "audioState" -> result.success(
+                            audioState() + ("telecomRoute" to telecomRoute(call.arguments as? String))
+                        )
                         "setSpeaker" -> {
-                            result.success(setSpeaker(call.arguments as? Boolean ?: false))
+                            val on = call.argument<Boolean>("on") ?: false
+                            val viaTelecom = setTelecomSpeaker(call.argument<String>("callId"), on)
+                            val viaAudio = setSpeaker(on)
+                            result.success(viaTelecom || viaAudio)
                         }
                         "overLock" -> result.success(overLockFlag && keyguardLocked())
                         "leaveLockScreen" -> {
@@ -314,7 +364,10 @@ class MainActivity : FlutterFragmentActivity() {
     companion object {
         var engine: FlutterEngine? = null
         fun provideEngine(context: Context): FlutterEngine {
-            val eng = engine ?: FlutterEngine(context, emptyArray(), true, false)
+            val eng = engine ?: FlutterEngine(context, emptyArray(), true, false).also {
+                // АлХиТех: состояние телефона доступно и без открытого окна.
+                SystemState.register(context, it.dartExecutor.binaryMessenger)
+            }
             engine = eng
             return eng
         }

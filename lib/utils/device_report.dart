@@ -3,16 +3,20 @@
 // Что собираем: модель и система телефона/ПК, версия приложения, разрешения
 // (уведомления, звонок на весь экран, работа в фоне), каналы уведомлений
 // (есть ли звук), зарегистрирован ли пуш на сервере, когда пришёл последний
-// пуш и последние ошибки (звонки, пуши).
-// Чего НЕ собираем: текст сообщений, контакты, номер телефона, геолокацию.
+// пуш и последние ошибки (звонки, пуши), состояние телефона (экономия
+// батареи, громкость звонка, тип сети, почему Android закрывал чат),
+// журнал последних звонков и уведомлений: сколько шли, зазвонил ли телефон.
+// Чего НЕ собираем: текст сообщений, контакты, номер телефона, геолокацию,
+// имена собеседников и длительность разговоров.
 //
 // Отчёт уходит на наш сервер (POST /av/v1/report) при первом запуске новой
-// версии, раз в 3 дня, после ошибки и по кнопке «Отправить отчёт».
+// версии, раз в сутки, после ошибки и по кнопке «Отправить отчёт».
 
 import 'dart:convert';
 
 import 'package:device_info_plus/device_info_plus.dart';
 import 'package:fluffychat/utils/android_system.dart';
+import 'package:fluffychat/utils/call_log.dart';
 import 'package:fluffychat/utils/platform_infos.dart';
 import 'package:flutter_callkit_incoming/flutter_callkit_incoming.dart';
 import 'package:flutter_local_notifications/flutter_local_notifications.dart';
@@ -34,6 +38,9 @@ abstract class DeviceReport {
   static const _lastErrorSentKey = 'ru.alchetech.report.last_error_sent';
 
   static const _autoKey = 'ru.alchetech.report.auto';
+
+  /// Сколько раз просили включить автозапуск.
+  static const autoStartAskedKey = 'ru.alchetech.autostart_asked';
 
   static const int _maxErrors = 15;
 
@@ -126,7 +133,7 @@ abstract class DeviceReport {
     }
   }
 
-  /// Отправляет отчёт при первом запуске новой версии и раз в 3 дня.
+  /// Отправляет отчёт при первом запуске новой версии и раз в сутки.
   static Future<void> sendOnStartIfNeeded(Client client) async {
     try {
       final prefs = await SharedPreferences.getInstance();
@@ -136,7 +143,7 @@ abstract class DeviceReport {
       final newBuild = prefs.getString(_sentBuildKey) != build;
       final stale =
           last == null ||
-          DateTime.now().difference(last) > const Duration(days: 3);
+          DateTime.now().difference(last) > const Duration(hours: 20);
       if (!newBuild && !stale) return;
       if (await send(client, reason: newBuild ? 'new-version' : 'periodic')) {
         await prefs.setString(_sentBuildKey, build);
@@ -170,6 +177,7 @@ abstract class DeviceReport {
         'battery': await AndroidSystem.isIgnoringBatteryOptimizations(),
       };
       report['notificationChannels'] = await _safe(_channels, const []);
+      report['state'] = await AndroidSystem.fullState();
       report['storeInstalled'] = await AndroidSystem.isPackageInstalled(
         AndroidSystem.storePackage,
       );
@@ -193,7 +201,13 @@ abstract class DeviceReport {
     final audio = prefs.getString(_audioKey);
     report['audio'] = audio == null ? null : jsonDecode(audio);
     report['errors'] = _readList(prefs, _errorsKey);
+    report['calls'] = await CallLog.entries();
+    report['pushes'] = await PushLog.entries();
+    report['autoStartAsked'] = prefs.getInt(autoStartAskedKey) ?? 0;
     report['collectedAt'] = _now();
+    // По нему сервер видит, насколько сбиты часы телефона: без этого
+    // задержку уведомлений не посчитать.
+    report['collectedAtMs'] = DateTime.now().millisecondsSinceEpoch;
     return report;
   }
 
