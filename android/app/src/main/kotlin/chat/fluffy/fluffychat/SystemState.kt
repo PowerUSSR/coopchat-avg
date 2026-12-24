@@ -26,6 +26,7 @@ import io.flutter.plugin.common.MethodChannel
 // почему Android закрывал чат. Имена сетей, контакты и место не читаются.
 object SystemState {
     private const val CHANNEL = "ru.alchetech/state"
+    private const val STORE = "ru.alchetech.store"
 
     // Фото звонящего на экране блокировки. Плагин звонка добавляет пропуск к
     // серверу (Authorization) дважды: в сам запрос и в общий загрузчик, который
@@ -67,6 +68,10 @@ object SystemState {
                         closeCallScreen(app)
                         result.success(null)
                     }
+                    "requestStoreBackground" -> result.success(
+                        start(app, Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS)
+                            .setData(Uri.parse("package:$STORE")))
+                    )
                     "openAutoStart" -> result.success(openAutoStart(app))
                     "openAppPermissions" -> result.success(openAppPermissions(app))
                     "openSoundSettings" -> result.success(
@@ -140,6 +145,13 @@ object SystemState {
         }
         out.read("gms") {
             context.packageManager.getPackageInfo("com.google.android.gms", 0).versionName
+        }
+        // Разрешено ли магазину программ компании работать в фоне.
+        // Нет ключа — магазин не установлен.
+        out.read("storeBackground") {
+            context.packageManager.getPackageInfo(STORE, 0)
+            (context.getSystemService(Context.POWER_SERVICE) as PowerManager)
+                .isIgnoringBatteryOptimizations(STORE)
         }
         if (Build.VERSION.SDK_INT >= 30) {
             // Последние причины, по которым процесс чата был закрыт.

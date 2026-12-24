@@ -519,6 +519,49 @@ class ChatListController extends State<ChatList>
     }
   }
 
+  /// АлХиТех: просим разрешить магазину работать в фоне. Магазин открывают
+  /// редко, а чат — каждый день, поэтому спрашивает чат. Не больше двух раз.
+  Future<void> _maybeAskStoreBackground() async {
+    if (!PlatformInfos.isAndroid || !mounted) return;
+    final store = Matrix.of(context).store;
+    const askedKey = 'ru.alchetech.store_background_asked';
+    const askedAtKey = 'ru.alchetech.store_background_asked_at';
+    final asked = store.getInt(askedKey) ?? 0;
+    final askedAt = store.getInt(askedAtKey) ?? 0;
+    final now = DateTime.now().millisecondsSinceEpoch ~/ 1000;
+    if (asked >= 2 || now - askedAt < 7 * 24 * 3600) return;
+    // null — магазин не установлен, true — уже разрешено.
+    final state = await AndroidSystem.fullState();
+    if (state['storeBackground'] != false) return;
+    if (!mounted || Matrix.of(context).activeCallRoomId.value != null) return;
+    await store.setInt(askedKey, asked + 1);
+    await store.setInt(askedAtKey, now);
+    if (!mounted) return;
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (context) => AlertDialog(
+        icon: const Icon(Icons.system_update_outlined),
+        title: const Text('Чтобы чат обновлялся сам'),
+        content: const Text(
+          'Разрешите магазину «АлХиТех Приложения» работать в фоне. Тогда '
+          'новые версии будут ставиться сами, когда вы не пользуетесь '
+          'телефоном.',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(context).pop(false),
+            child: const Text('Позже'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.of(context).pop(true),
+            child: const Text('Разрешить'),
+          ),
+        ],
+      ),
+    );
+    if (ok == true) await AndroidSystem.requestStoreBackground();
+  }
+
   /// АлХиТех: автозапуск на телефонах, которые закрывают чат в фоне.
   /// Huawei, Honor и Xiaomi просим сразу, остальных — только если
   /// уведомления действительно опаздывают. Не чаще раза в неделю и не
@@ -609,7 +652,9 @@ class ChatListController extends State<ChatList>
           context,
         ).store.getString(_serverStoreNamespace);
         Matrix.of(context).backgroundPush?.setupPush(context);
-        _maybeAskCallSetup().then((_) => _maybeAskAutoStart());
+        _maybeAskCallSetup()
+            .then((_) => _maybeAskAutoStart())
+            .then((_) => _maybeAskStoreBackground());
         // АлХиТех: окна FluffyChat про новую версию и пожертвования отключены,
         // обновления проверяет AppUpdateChecker.
       }

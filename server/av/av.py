@@ -26,6 +26,7 @@ POST /check  {"sha256": ["<64 hex>", ...]}
 Только стандартная библиотека Python.
 """
 import base64
+import calendar
 import hashlib
 import hmac
 import json
@@ -140,6 +141,19 @@ def _yn(v):
     return "да" if v is True else ("НЕТ" if v is False else "?")
 
 
+def _ago(r):
+    """Как давно пришёл отчёт: по старому судить о телефоне нельзя."""
+    try:
+        t = r.get("receivedAt") or calendar.timegm(
+            time.strptime(str(r.get("received")), "%Y-%m-%d %H:%M:%S"))
+        h = (time.time() - float(t)) / 3600
+    except (TypeError, ValueError):
+        return "?"
+    if h < 1:
+        return "только что"
+    return "%d ч назад" % h if h < 48 else "%d дн назад" % (h / 24)
+
+
 def print_reports(who=None):
     """Таблица по всем устройствам или полный отчёт по одному логину."""
     if not os.path.isdir(REPORTS):
@@ -162,15 +176,16 @@ def print_reports(who=None):
             print(json.dumps(r, ensure_ascii=False, indent=2))
             print()
         return
-    print("%-14s %-30s %-12s %-7s %-6s %-9s %-6s %-17s %s" % (
-        "логин", "устройство", "система", "сборка", "уведом", "весьэкран", "фон", "последний пуш", "ошибок"))
+    print("%-14s %-30s %-12s %-7s %-6s %-9s %-6s %-17s %-7s %s" % (
+        "логин", "устройство", "система", "сборка", "уведом", "весьэкран", "фон", "последний пуш", "ошибок",
+        "отчёт пришёл"))
     for r in rows:
         d = r.get("device", {}) or {}
         p = r.get("permissions", {}) or {}
         push = r.get("lastPush", {}) or {}
         if r.get("source") == "store":
             inst = r.get("installed", {}) or {}
-            print("%-14s %-30s %-12s %-7s %-6s %-9s %-6s %-17s %s" % (
+            print("%-14s %-30s %-12s %-7s %-6s %-9s %-6s %-17s %-7s %s" % (
                 "магазин",
                 ("%s %s" % (d.get("manufacturer", ""), d.get("model", ""))).strip()[:30],
                 str(d.get("os", ""))[:12],
@@ -179,9 +194,9 @@ def print_reports(who=None):
                 "уст:" + _yn(p.get("installApps")),
                 _yn(p.get("battery")),
                 str(r.get("lastCheck") or "—")[:17],
-                len(r.get("errors", []) or [])))
+                len(r.get("errors", []) or []), _ago(r)))
             continue
-        print("%-14s %-30s %-12s %-7s %-6s %-9s %-6s %-17s %s" % (
+        print("%-14s %-30s %-12s %-7s %-6s %-9s %-6s %-17s %-7s %s" % (
             _safe_name(r.get("user", ""))[:14],
             ("%s %s" % (d.get("manufacturer", ""), d.get("model", ""))).strip()[:30],
             str(d.get("os", ""))[:12],
@@ -190,7 +205,7 @@ def print_reports(who=None):
             _yn(p.get("fullScreen")),
             _yn(p.get("battery")),
             str(push.get("at", "—"))[:17],
-            len(r.get("errors", []) or [])))
+            len(r.get("errors", []) or []), _ago(r)))
     print()
     print("Подробно по одному: docker exec alchetech-av python /app/av.py report <логин>")
     print("Звонки и уведомления: docker exec alchetech-av python /app/av.py stats")
@@ -327,9 +342,13 @@ def _problems(d):
     week = time.time() - 7 * 86400
     kills = [e for e in st.get("exits") or [] if isinstance(e, dict)
              and (_num(e.get("t")) or 0) > week
-             and str(e.get("why", "")).startswith(("закрыт", "нехватка"))]
+             # «Закрыт системой» и «закрыт человеком» не считаем: туда же
+             # попадают обновления и смахивание чата с экрана.
+             and str(e.get("why", "")).startswith("нехватка")]
     if len(kills) >= 3:
-        out.append("система часто закрывает чат: %d раз за неделю" % len(kills))
+        out.append("чат закрывается из-за нехватки памяти: %d раз за неделю" % len(kills))
+    if st.get("storeBackground") is False:
+        out.append("магазину не разрешена работа в фоне: обновления опаздывают")
     late = [p for p in d["pushes"].values() if (_num(p.get("d")) or 0) > 60]
     if len(late) >= 3:
         out.append("уведомления опаздывают: %d раз больше минуты" % len(late))
@@ -338,6 +357,43 @@ def _problems(d):
     if broken:
         out.append("мелодия обрывалась сама: %d раз" % len(broken))
     return out
+
+
+def _print_store_stats():
+    """Магазин: как часто его будит Android и ставит ли он обновления сам."""
+    rows = []
+    try:
+        names = sorted(n for n in os.listdir(REPORTS) if n.endswith(".json"))
+    except OSError:
+        return
+    for n in names:
+        try:
+            with open(os.path.join(REPORTS, n), encoding="utf-8") as f:
+                r = json.load(f)
+        except (OSError, ValueError):
+            continue
+        if isinstance(r, dict) and r.get("source") == "store":
+            rows.append(r)
+    if not rows:
+        return
+    print()
+    print("== Обновления через магазин ==")
+    row = "%-26s %-7s %-6s %-14s %-22s %s"
+    print(row % ("устройство", "чат", "фон", "проверяет", "последняя установка", "отчёт"))
+    for r in rows:
+        dev = r.get("device") or {}
+        checks = sorted(t for t in (r.get("checks") or []) if _num(t) is not None)
+        gap = _median([b - a for a, b in zip(checks, checks[1:])])
+        last = next((h for h in r.get("history") or [] if isinstance(h, dict)
+                     and h.get("package") == "ru.alchetech.chat"), None)
+        print(row % (
+            ("%s %s" % (dev.get("manufacturer", ""), dev.get("model", ""))).strip()[:26],
+            (r.get("installed") or {}).get("ru.alchetech.chat", "—"),
+            _yn((r.get("permissions") or {}).get("battery")),
+            "раз в " + _sec(gap) if gap else "нет данных",
+            "%s, %s" % (last.get("build"), "без вопросов" if last.get("silent") else "с нажатием")
+            if last else "—",
+            _ago(r)))
 
 
 def print_stats(days=7):
@@ -435,6 +491,8 @@ def print_stats(days=7):
     if nets:
         print("По сети: " + ", ".join("%s — %d (ошибок %d)" % (k, v[0], v[1])
                                       for k, v in sorted(nets.items())))
+
+    _print_store_stats()
 
     # 5. Что поправить.
     print()

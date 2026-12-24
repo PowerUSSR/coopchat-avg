@@ -51,6 +51,11 @@ abstract class AndroidSystem {
   /// Xiaomi: «Другие разрешения»; у остальных — страница чата в настройках.
   static Future<void> openAppPermissions() => _open('openAppPermissions');
 
+  /// Системное окно «Разрешить магазину работать в фоне?». Без этого Android
+  /// проверяет обновления раз в 4–20 часов вместо часа.
+  static Future<void> requestStoreBackground() =>
+      _open('requestStoreBackground');
+
   static Future<void> openSoundSettings() => _open('openSoundSettings');
 
   /// Состояние экрана блокировки для слоя звонка:
