@@ -16,6 +16,7 @@ import 'package:fluffychat/utils/friendship.dart';
 import 'package:fluffychat/widgets/horizontal_wheel_scroll.dart';
 import 'package:fluffychat/widgets/adaptive_dialogs/public_room_dialog.dart';
 import 'package:fluffychat/widgets/avatar.dart';
+import 'package:fluffychat/widgets/store_update_banner.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:matrix/matrix.dart';
 
@@ -130,6 +131,7 @@ class ChatListViewBody extends StatelessWidget {
                           ),
                   ),
                 ],
+                if (!controller.isSearchMode) const StoreUpdateBanner(),
                 if (client.rooms.isNotEmpty && !controller.isSearchMode)
                   Container(
                     height: 36 + 8 + 8,

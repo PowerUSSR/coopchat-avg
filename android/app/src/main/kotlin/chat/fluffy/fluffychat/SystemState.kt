@@ -114,6 +114,7 @@ object SystemState {
         val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
 
         out.read("vendor") { vendor() }
+        out.read("sdk") { Build.VERSION.SDK_INT }
         if (Build.VERSION.SDK_INT >= 28) {
             // true — человек или прошивка запретили чату работать в фоне.
             out.read("bgRestricted") { am.isBackgroundRestricted }
