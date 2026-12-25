@@ -16,6 +16,11 @@ POST /store-report {...отчёт магазина «АлХиТех Прилож
      заголовок X-Store-Key: alchetech-store-v1 (магазин работает без входа в чат)
      в таблице такие строки видны с логином «магазин»
 
+POST /lead   {"id": "123", "title": "Заказать товар", "fields": {"Имя": "..."}, "url": "https://alchetech.ru/..."}
+     заголовок X-Lead-Key — ключ сайта. Заявка уходит в группу чата от имени бота.
+     Ключ умеет только это: ни читать чат, ни писать в другие места им нельзя.
+     настройка на сервере: docker exec alchetech-av python /app/av.py bot
+
 POST /check  {"sha256": ["<64 hex>", ...]}
      заголовок Authorization: Bearer <токен пользователя Matrix>
   -> {"malicious": {"<sha256>": "<название угрозы>"}}
@@ -29,11 +34,14 @@ import base64
 import calendar
 import hashlib
 import hmac
+import html
 import json
 import os
 import re
+import secrets
 import threading
 import time
+import urllib.error
 import urllib.parse
 import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -614,6 +622,297 @@ def count_shares():
     return group, pair
 
 
+# ---------- Заявки с сайта ----------
+#
+# Сайт присылает заявку, сервис кладёт её в очередь и сразу отвечает «принято»,
+# а в группу её пишет фоновый поток. Чат перезапускается или моргнула сеть —
+# заявка дождётся в очереди. После отправки файл удаляется.
+
+HOMESERVER = os.environ.get("HOMESERVER", WHOAMI_URL.split("/_matrix/")[0])
+LEAD_FILE = os.environ.get("LEAD_FILE", "/data/lead.json")
+LEAD_QUEUE = os.environ.get("LEAD_QUEUE", "/data/leads")
+LEAD_SITE = os.environ.get("LEAD_SITE", "alchetech.ru")
+LEAD_MAX = 16 * 1024
+LEAD_PER_10_MIN = 30  # защита группы от спама через форму
+_lead_wake = threading.Event()
+_lead_times = []
+
+
+class MatrixError(Exception):
+    def __init__(self, code, text):
+        super().__init__("HTTP %s: %s" % (code, text))
+        self.code = code
+
+
+def lead_config():
+    try:
+        with open(LEAD_FILE, encoding="utf-8") as f:
+            return json.load(f)
+    except (OSError, ValueError):
+        return {}
+
+
+def _write_private(path, data):
+    """Записать файл, который может прочитать только root."""
+    tmp = "%s.%s.tmp" % (path, secrets.token_hex(4))
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    with os.fdopen(fd, "w", encoding="utf-8") as f:
+        json.dump(data, f, ensure_ascii=False, indent=1)
+    os.replace(tmp, path)
+
+
+def matrix(method, path, token=None, body=None, timeout=15):
+    headers = {"User-Agent": UA, "Content-Type": "application/json"}
+    if token:
+        headers["Authorization"] = "Bearer " + token
+    data = None if body is None else json.dumps(body).encode()
+    req = urllib.request.Request(HOMESERVER + "/_matrix/client/v3" + path,
+                                 data=data, headers=headers, method=method)
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            return json.loads(resp.read() or b"{}")
+    except urllib.error.HTTPError as e:
+        try:
+            text = json.loads(e.read()).get("error", "")
+        except Exception:
+            text = e.reason
+        raise MatrixError(e.code, text) from None
+
+
+def _clean(value, limit):
+    text = "" if value is None else str(value)
+    text = "".join(c for c in text if c == "\n" or c.isprintable())
+    text = re.sub(r"\n{3,}", "\n\n", text).strip()
+    return text if len(text) <= limit else text[:limit].rstrip() + "…"
+
+
+def parse_lead(data):
+    """Проверить заявку и оставить только то, что покажем в чате."""
+    if not isinstance(data, dict):
+        raise ValueError("нужен объект JSON")
+    fields = data.get("fields")
+    if not isinstance(fields, dict):
+        raise ValueError("fields должен быть объектом")
+    out = []
+    for name, value in list(fields.items())[:20]:
+        name, value = _clean(name, 60).replace("\n", " "), _clean(value, 1500)
+        if name and value:
+            out.append([name, value])
+    if not out:
+        raise ValueError("заявка пустая")
+    url = _clean(data.get("url"), 500)
+    host = urllib.parse.urlsplit(url).hostname or "" if url.startswith(("https://", "http://")) else ""
+    if host != LEAD_SITE and not host.endswith("." + LEAD_SITE):
+        url = ""  # ссылки только на свой сайт
+    return {"id": _clean(data.get("id"), 40).replace("\n", " "),
+            "title": _clean(data.get("title"), 100).replace("\n", " ") or "Заявка с сайта",
+            "fields": out, "url": url}
+
+
+def lead_message(lead, mention):
+    head = lead["title"] + (" №" + lead["id"] if lead["id"] else "")
+    plain, rich = [head], ["<strong>%s</strong>" % html.escape(head)]
+    for name, value in lead["fields"]:
+        plain.append("%s: %s" % (name, value))
+        rich.append("%s: %s" % (html.escape(name), html.escape(value).replace("\n", "<br>")))
+    if lead["url"]:
+        plain.append(lead["url"])
+        rich.append('<a href="%s">Открыть на сайте</a>' % html.escape(lead["url"], quote=True))
+    msg = {"msgtype": "m.text", "body": "\n".join(plain),
+           "format": "org.matrix.custom.html", "formatted_body": "<br>".join(rich)}
+    # Упоминание нужно не для красоты: без него сервер шлёт уведомление
+    # с низким приоритетом, и спящий телефон покажет его с опозданием.
+    if mention:
+        msg["m.mentions"] = {"user_ids": mention}
+    return msg
+
+
+def lead_mentions(cfg):
+    who = cfg.get("mention", "all")
+    if who == "none":
+        return []
+    if isinstance(who, list):
+        return who
+    try:
+        room = urllib.parse.quote(cfg["room"], safe="")
+        joined = matrix("GET", "/rooms/%s/joined_members" % room, cfg["token"])["joined"]
+        return sorted(u for u in joined if u != cfg.get("user_id"))[:100]
+    except Exception as e:
+        log("lead: список участников не получен:", e)
+        return []
+
+
+def send_lead(cfg, lead, txn):
+    path = "/rooms/%s/send/m.room.message/%s" % (
+        urllib.parse.quote(cfg["room"], safe=""), urllib.parse.quote(txn, safe=""))
+    return matrix("PUT", path, cfg["token"], lead_message(lead, lead_mentions(cfg)))
+
+
+def queue_lead(lead):
+    """Повтор той же заявки (сайт не дождался ответа) второй раз не ставим."""
+    os.makedirs(LEAD_QUEUE, mode=0o700, exist_ok=True)
+    if lead["id"]:
+        txn = hashlib.sha256((lead["title"] + "|" + lead["id"]).encode()).hexdigest()[:32]
+    else:
+        txn = secrets.token_hex(16)
+    done = os.path.join(LEAD_QUEUE, "sent.txt")
+    with _lock:
+        try:
+            with open(done, encoding="utf-8") as f:
+                if txn in f.read().split():
+                    return False
+        except OSError:
+            pass
+        if any(n.endswith(txn + ".json") for n in os.listdir(LEAD_QUEUE)):
+            return False
+        _write_private(os.path.join(LEAD_QUEUE, "%d-%s.json" % (time.time() * 1000, txn)), lead)
+    _lead_wake.set()
+    return True
+
+
+def _mark_sent(txn):
+    path = os.path.join(LEAD_QUEUE, "sent.txt")
+    with _lock:
+        try:
+            with open(path, encoding="utf-8") as f:
+                old = f.read().split()
+        except OSError:
+            old = []
+        with open(path, "w", encoding="utf-8") as f:
+            f.write("\n".join((old + [txn])[-500:]))
+
+
+def flush_leads():
+    """Отправить всё из очереди. False — что-то осталось, попробуем позже."""
+    try:
+        names = sorted(n for n in os.listdir(LEAD_QUEUE) if n.endswith(".json"))
+    except OSError:
+        return True
+    cfg = lead_config()
+    if names and not (cfg.get("token") and cfg.get("room")):
+        log("lead: бот не настроен, в очереди заявок:", len(names))
+        return False
+    for name in names:
+        path = os.path.join(LEAD_QUEUE, name)
+        txn = name[:-5].split("-", 1)[1]
+        try:
+            with open(path, encoding="utf-8") as f:
+                lead = json.load(f)
+            send_lead(cfg, lead, txn)
+        except Exception as e:
+            if isinstance(e, ValueError) or (isinstance(e, MatrixError) and e.code in (400, 413)):
+                # Такую заявку чат не примет никогда: откладываем, чтобы не держала остальные.
+                log("lead: отложена как неисправная:", name, e)
+                os.replace(path, path + ".bad")
+                continue
+            log("lead: не отправлена, повторю:", e)
+            return False
+        _mark_sent(txn)
+        os.unlink(path)
+        log("lead: отправлена", lead.get("title"), lead.get("id"))
+    return True
+
+
+def lead_worker():
+    while True:
+        try:
+            ok = flush_leads()
+        except Exception as e:
+            log("lead worker error:", e)
+            ok = False
+        _lead_wake.wait(300 if ok else 30)
+        _lead_wake.clear()
+
+
+def bot_cli(args):
+    """Настройка бота. Ключ входа бота на экран не выводится."""
+    import sys
+    cmd = args[0] if args else "status"
+    cfg = lead_config()
+    if cmd == "login":
+        password = sys.stdin.read().strip()
+        r = matrix("POST", "/login", body={
+            "type": "m.login.password", "password": password,
+            "identifier": {"type": "m.id.user", "user": args[1] if len(args) > 1 else "zayavki-bot"},
+            "initial_device_display_name": "Заявки с сайта (сервер)"})
+        cfg.update(token=r["access_token"], user_id=r["user_id"])
+        cfg.setdefault("key", secrets.token_hex(24))
+        cfg.setdefault("mention", "all")
+        _write_private(LEAD_FILE, cfg)
+        matrix("PUT", "/profile/%s/displayname" % urllib.parse.quote(r["user_id"], safe=""),
+               cfg["token"], {"displayname": "Заявки с сайта"})
+        print("Бот готов:", r["user_id"])
+        print("Теперь пригласите его в группу в приложении, потом: av.py bot join")
+        return
+    if cmd == "status":
+        print("Бот:       ", cfg.get("user_id") or "не создан")
+        print("Группа:    ", cfg.get("room_name") or "—", cfg.get("room") or "не выбрана")
+        print("Уведомляет:", {"all": "всех в группе", "none": "без упоминаний"}.get(
+            cfg.get("mention") if isinstance(cfg.get("mention"), str) else "",
+            ", ".join(cfg.get("mention") or []) or "—"))
+        print("Ключ сайта:", "есть" if cfg.get("key") else "нет")
+        try:
+            n = len([x for x in os.listdir(LEAD_QUEUE) if x.endswith(".json")])
+        except OSError:
+            n = 0
+        print("В очереди: ", n)
+        return
+    if not cfg.get("token"):
+        sys.exit("Сначала создайте бота (bot login).")
+    if cmd == "join":
+        rooms = matrix("GET", "/sync?timeout=0", cfg["token"], timeout=60).get("rooms", {})
+        found = {}
+        for room_id, r in (rooms.get("invite") or {}).items():
+            names = [e.get("content", {}).get("name") for e in
+                     r.get("invite_state", {}).get("events", []) if e.get("type") == "m.room.name"]
+            found[room_id] = (names[-1] if names else None) or "без названия"
+        for room_id in (rooms.get("join") or {}):
+            try:
+                found[room_id] = matrix("GET", "/rooms/%s/state/m.room.name" % urllib.parse.quote(
+                    room_id, safe=""), cfg["token"]).get("name") or "без названия"
+            except MatrixError:
+                found[room_id] = "без названия"
+        want = args[1] if len(args) > 1 else (next(iter(found)) if len(found) == 1 else None)
+        if want not in found:
+            if not found:
+                sys.exit("Приглашений нет. Пригласите %s в группу и повторите." % cfg["user_id"])
+            print("Групп несколько, выберите одну и повторите: av.py bot join 'ID'")
+            for room_id, name in found.items():
+                print("  %-28s %s" % (name, room_id))
+            return
+        matrix("POST", "/join/" + urllib.parse.quote(want, safe=""), cfg["token"], {})
+        cfg.update(room=want, room_name=found[want])
+        _write_private(LEAD_FILE, cfg)
+        print("Бот в группе «%s» (%s)" % (found[want], want))
+        return
+    if cmd == "mention":
+        who = args[1:]
+        if not who:
+            sys.exit("Кого уведомлять: all, none или логины через пробел")
+        server = cfg["user_id"].split(":", 1)[1]
+        cfg["mention"] = who[0] if who[0] in ("all", "none") else [
+            "@%s:%s" % (w.lstrip("@").split(":")[0], server) for w in who]
+        _write_private(LEAD_FILE, cfg)
+        print("Записано.")
+        return
+    if cmd == "key":
+        if len(args) > 1 and args[1] == "new":
+            cfg["key"] = secrets.token_hex(24)
+            _write_private(LEAD_FILE, cfg)
+            print("Старый ключ больше не работает.")
+        print(cfg["key"])
+        return
+    if cmd == "test":
+        if not cfg.get("room"):
+            sys.exit("Бот ещё не в группе (bot join).")
+        lead = parse_lead({"title": "Проверка бота", "fields": {
+            "Товар": "тестовая заявка, отвечать не нужно"}})
+        send_lead(cfg, lead, secrets.token_hex(16))
+        print("Отправлено в «%s». Посмотрите в чате." % cfg.get("room_name"))
+        return
+    sys.exit("Команды: status, login, join, test, mention, key")
+
+
 class Handler(BaseHTTPRequestHandler):
     server_version = "alchetech-av"
 
@@ -629,6 +928,7 @@ class Handler(BaseHTTPRequestHandler):
         if self.path == "/health":
             return self._send(200, {"ok": True, "malwarebazaar": bool(MB_AUTH_KEY),
                                     "share_limit": bool(LK_KEY and LK_SECRET),
+                                    "leads": bool(lead_config().get("room")),
                                     "blocklist": len(load_blocklist())})
         self._send(404, {"error": "not found"})
 
@@ -636,6 +936,8 @@ class Handler(BaseHTTPRequestHandler):
         path = self.path.rstrip("/")
         if path in ("/store-report", "/av/v1/store-report"):
             return self.store_report()
+        if path in ("/lead", "/av/v1/lead"):
+            return self.lead()
         if path not in ("/check", "/av/v1/check", "/share", "/av/v1/share",
                         "/report", "/av/v1/report"):
             return self._send(404, {"error": "not found"})
@@ -665,6 +967,33 @@ class Handler(BaseHTTPRequestHandler):
         if bad:
             log("malicious:", ", ".join("%s (%s)" % (k[:16], v) for k, v in bad.items()))
         self._send(200, {"malicious": bad})
+
+    def lead(self):
+        """Заявка с сайта: проверить ключ, поставить в очередь, ответить сразу."""
+        key = lead_config().get("key") or ""
+        given = self.headers.get("X-Lead-Key", "")
+        if not key or not hmac.compare_digest(key.encode(), given.encode("utf-8", "replace")):
+            return self._send(401, {"error": "unauthorized"})
+        now = time.time()
+        with _lock:
+            _lead_times[:] = [t for t in _lead_times if now - t < 600]
+            if len(_lead_times) >= LEAD_PER_10_MIN:
+                log("lead: слишком много заявок, похоже на спам")
+                return self._send(429, {"error": "too many leads"})
+            _lead_times.append(now)
+        try:
+            n = int(self.headers.get("Content-Length", "0"))
+            if n <= 0 or n > LEAD_MAX:
+                return self._send(413, {"error": "too large"})
+            lead = parse_lead(json.loads(self.rfile.read(n)))
+        except ValueError as e:
+            return self._send(400, {"error": str(e)[:200]})
+        try:
+            fresh = queue_lead(lead)
+        except OSError as e:
+            log("lead: не записана в очередь:", e)
+            return self._send(500, {"error": "queue failed"})
+        self._send(200, {"ok": True, "duplicate": not fresh})
 
     def share(self):
         """Можно ли сейчас начать показ экрана. Тело: {"group": true|false}."""
@@ -749,6 +1078,13 @@ if __name__ == "__main__":
         arg = sys.argv[2] if len(sys.argv) > 2 else "7"
         print_stats(int(arg) if arg.isdigit() and int(arg) > 0 else 7)
         sys.exit(0)
+    if len(sys.argv) > 1 and sys.argv[1] == "bot":
+        try:
+            bot_cli(sys.argv[2:])
+        except MatrixError as e:
+            sys.exit("Чат ответил ошибкой: %s" % e)
+        sys.exit(0)
+    threading.Thread(target=lead_worker, daemon=True).start()
     log("alchetech-av on port", PORT, "| MalwareBazaar:", bool(MB_AUTH_KEY),
         "| blocklist:", len(load_blocklist()),
         "| share limit:", bool(LK_KEY and LK_SECRET), SHARE_LIMIT_GROUP, SHARE_LIMIT_PAIR)
