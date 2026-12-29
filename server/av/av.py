@@ -321,6 +321,8 @@ def _problems(d):
     perm, st = r.get("permissions") or {}, r.get("state") or {}
     if perm.get("notifications") is False:
         out.append("уведомления запрещены")
+    if st.get("microphone") is False:
+        out.append("нет доступа к микрофону: в звонке его не услышат")
     if perm.get("fullScreen") is False:
         out.append("нет разрешения «звонок на весь экран»")
     if perm.get("battery") is False:

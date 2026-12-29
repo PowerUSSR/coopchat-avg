@@ -436,6 +436,18 @@ class MainActivity : FlutterFragmentActivity() {
                             }
                             result.success(km.isKeyguardLocked)
                         }
+                        "requestPermission" -> {
+                            val permission = when (call.arguments as? String) {
+                                "microphone" -> android.Manifest.permission.RECORD_AUDIO
+                                // Отдельное разрешение появилось в Android 13.
+                                "notifications" -> if (Build.VERSION.SDK_INT >= 33) {
+                                    android.Manifest.permission.POST_NOTIFICATIONS
+                                } else null
+                                else -> null
+                            }
+                            if (permission != null) requestPermissions(arrayOf(permission), 4711)
+                            result.success(null)
+                        }
                         "isIgnoringBatteryOptimizations" -> {
                             val pm = getSystemService(Context.POWER_SERVICE) as PowerManager
                             result.success(pm.isIgnoringBatteryOptimizations(packageName))

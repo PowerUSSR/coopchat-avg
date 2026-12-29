@@ -59,6 +59,25 @@ abstract class AndroidSystem {
   static Future<void> requestStoreBackground() =>
       _open('requestStoreBackground');
 
+  /// Включить мелодию звонка и сделать её громче. Если телефон не дал,
+  /// ничего не меняется — тогда открываем настройки звука.
+  static Future<void> fixRinger() => _open('fixRinger');
+
+  /// Системное окно «Разрешить доступ к микрофону?».
+  static Future<void> requestMicrophone() => _request('microphone');
+
+  /// Системное окно «Разрешить уведомления?» (Android 13 и новее).
+  static Future<void> requestNotifications() => _request('notifications');
+
+  static Future<void> _request(String permission) async {
+    if (!PlatformInfos.isAndroid) return;
+    try {
+      await _channel.invokeMethod('requestPermission', permission);
+    } catch (e) {
+      Logs().w('Unable to request $permission', e);
+    }
+  }
+
   static Future<void> openSoundSettings() => _open('openSoundSettings');
 
   /// Состояние экрана блокировки для слоя звонка:

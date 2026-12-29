@@ -7,8 +7,10 @@ import 'package:fluffychat/config/setting_keys.dart';
 import 'package:fluffychat/utils/android_system.dart';
 import 'package:fluffychat/utils/auto_start_guide.dart';
 import 'package:fluffychat/utils/device_report.dart';
+import 'package:fluffychat/utils/phone_setup.dart';
 import 'package:fluffychat/utils/platform_infos.dart';
 import 'package:fluffychat/widgets/matrix.dart';
+import 'package:fluffychat/widgets/phone_setup_dialog.dart';
 import 'package:flutter_callkit_incoming/entities/entities.dart';
 import 'package:flutter_callkit_incoming/flutter_callkit_incoming.dart';
 import 'package:flutter_local_notifications/flutter_local_notifications.dart';
@@ -30,6 +32,12 @@ class _SettingsCallsState extends State<SettingsCalls>
   bool? _battery;
   bool _testScheduled = false;
   Map<String, Object?> _state = const {};
+  List<PhoneSetupItem> _problems = const [];
+
+  Future<void> _setupAll() async {
+    await showPhoneSetup(context, Matrix.of(context).client, _problems);
+    await _refresh();
+  }
 
   @override
   void initState() {
@@ -58,9 +66,11 @@ class _SettingsCallsState extends State<SettingsCalls>
       AndroidSystem.isIgnoringBatteryOptimizations(),
     ]);
     final state = await AndroidSystem.fullState();
+    final problems = await PhoneSetup.problems();
     if (!mounted) return;
     setState(() {
       _state = state;
+      _problems = problems;
       _fullScreen = results[0];
       _notifications = results[1];
       _battery = results[2];
@@ -165,6 +175,17 @@ class _SettingsCallsState extends State<SettingsCalls>
                     ],
                   ),
                 ),
+                if (_problems.isNotEmpty) ...[
+                  const SizedBox(height: 12),
+                  FilledButton.icon(
+                    onPressed: _setupAll,
+                    style: FilledButton.styleFrom(
+                      minimumSize: const Size.fromHeight(52),
+                    ),
+                    icon: const Icon(Icons.phonelink_setup_outlined),
+                    label: const Text('Включить всё одной кнопкой'),
+                  ),
+                ],
                 const SizedBox(height: 12),
                 _PermissionTile(
                   ok: _fullScreen,

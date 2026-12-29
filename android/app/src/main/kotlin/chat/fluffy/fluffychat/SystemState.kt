@@ -72,6 +72,7 @@ object SystemState {
                         start(app, Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS)
                             .setData(Uri.parse("package:$STORE")))
                     )
+                    "fixRinger" -> result.success(fixRinger(app))
                     "openAutoStart" -> result.success(openAutoStart(app))
                     "openAppPermissions" -> result.success(openAppPermissions(app))
                     "openSoundSettings" -> result.success(
@@ -83,6 +84,24 @@ object SystemState {
                 result.error("ALCHETECH", e.toString(), null)
             }
         }
+    }
+
+    // Включить мелодию звонка и поднять громкость до 70 %, если тише.
+    // Из режима «без звука» часть телефонов программе выйти не даёт — тогда
+    // чат открывает настройки звука.
+    private fun fixRinger(context: Context): Boolean = try {
+        val audio = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
+        if (audio.ringerMode != AudioManager.RINGER_MODE_NORMAL) {
+            audio.ringerMode = AudioManager.RINGER_MODE_NORMAL
+        }
+        val max = audio.getStreamMaxVolume(AudioManager.STREAM_RING)
+        val target = (max * 7 + 9) / 10
+        if (audio.getStreamVolume(AudioManager.STREAM_RING) < target) {
+            audio.setStreamVolume(AudioManager.STREAM_RING, target, 0)
+        }
+        audio.ringerMode == AudioManager.RINGER_MODE_NORMAL
+    } catch (_: Exception) {
+        false
     }
 
     // Каждая проверка отдельно: на части прошивок отдельные вызовы падают,
@@ -124,6 +143,10 @@ object SystemState {
                 (context.getSystemService(Context.USAGE_STATS_SERVICE) as UsageStatsManager)
                     .appStandbyBucket
             }
+        }
+        out.read("microphone") {
+            context.checkSelfPermission(android.Manifest.permission.RECORD_AUDIO) ==
+                android.content.pm.PackageManager.PERMISSION_GRANTED
         }
         out.read("dataSaver") {
             cm.restrictBackgroundStatus == ConnectivityManager.RESTRICT_BACKGROUND_STATUS_ENABLED

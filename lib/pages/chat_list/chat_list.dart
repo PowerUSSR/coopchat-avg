@@ -9,13 +9,11 @@ import 'dart:async';
 
 import 'package:collection/collection.dart';
 import 'package:cross_file/cross_file.dart';
-import 'package:fluffychat/utils/auto_start_guide.dart';
 import 'package:fluffychat/utils/call_decline.dart';
 import 'package:fluffychat/utils/call_log.dart';
 import 'package:fluffychat/config/app_config.dart';
 import 'package:fluffychat/config/themes.dart';
 import 'package:fluffychat/l10n/l10n.dart';
-import 'package:fluffychat/pages/settings_calls/settings_calls.dart';
 import 'package:fluffychat/pages/chat_list/chat_list_view.dart';
 import 'package:fluffychat/utils/friendship.dart';
 import 'package:fluffychat/utils/error_reporter.dart';
@@ -25,6 +23,7 @@ import 'package:fluffychat/utils/matrix_sdk_extensions/matrix_locals.dart';
 import 'package:fluffychat/utils/android_system.dart';
 import 'package:fluffychat/utils/device_report.dart';
 import 'package:fluffychat/utils/app_update_checker.dart';
+import 'package:fluffychat/utils/phone_setup.dart';
 import 'package:fluffychat/utils/platform_infos.dart';
 import 'package:fluffychat/utils/show_scaffold_dialog.dart';
 import 'package:fluffychat/widgets/adaptive_dialogs/show_modal_action_popup.dart';
@@ -32,6 +31,7 @@ import 'package:fluffychat/widgets/adaptive_dialogs/show_ok_cancel_alert_dialog.
 import 'package:fluffychat/widgets/adaptive_dialogs/show_text_input_dialog.dart';
 import 'package:fluffychat/widgets/avatar.dart';
 import 'package:fluffychat/widgets/future_loading_dialog.dart';
+import 'package:fluffychat/widgets/phone_setup_dialog.dart';
 import 'package:fluffychat/widgets/share_scaffold_dialog.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_callkit_incoming/entities/entities.dart';
@@ -459,157 +459,33 @@ class ChatListController extends State<ChatList>
 
   StreamSubscription? _onRoomTagUpdate;
 
-  // АлХиТех: при первом запуске сами просим нужные разрешения системными
-  // окнами «Разрешить?» — человеку не нужно искать их в настройках.
-  static const _callSetupPromptedKey = 'ru.alchetech.call_setup_prompted_v2';
-
-  Future<void> _maybeAskCallSetup() async {
+  /// АлХиТех: чат сам проверяет, что мешает звонкам, уведомлениям и
+  /// обновлениям, и предлагает включить всё одной кнопкой.
+  Future<void> _maybeSetupPhone() async {
     if (!PlatformInfos.isAndroid) return;
-    final store = Matrix.of(context).store;
-    if (store.getBool(_callSetupPromptedKey) == true) return;
-    await store.setBool(_callSetupPromptedKey, true);
+    bool busy() {
+      final state = WidgetsBinding.instance.lifecycleState;
+      return Matrix.of(context).activeCallRoomId.value != null ||
+          AndroidSystem.overLock.value == true ||
+          (state != null && state != AppLifecycleState.resumed);
+    }
 
-    // 1. Уведомления (Android 13+): системное окно «Разрешить уведомления?».
-    if (!await CallSetupStatus.notifications()) {
-      try {
-        await FlutterCallkitIncoming.requestNotificationPermission({
-          'title': 'Уведомления',
-          'rationaleMessagePermission':
-              'Без уведомлений вы не узнаете о сообщениях и звонках.',
-          'postNotificationMessageRequired':
-              'Разрешите уведомления в настройках, чтобы получать звонки.',
-        });
-      } catch (e, s) {
-        Logs().w('Unable to request notification permission', e, s);
-      }
+    // Чат могли открыть кнопкой «Принять», или он запустился сам в фоне от
+    // уведомления — ждём, пока человек спокойно откроет список чатов.
+    await Future.delayed(const Duration(seconds: 3));
+    while (mounted && busy()) {
+      await Future.delayed(const Duration(seconds: 10));
     }
     if (!mounted) return;
-
-    // 2. Звонок на весь экран. Для приложений не из Google Play Android
-    // обычно разрешает это сам; если нет — откроем нужный переключатель.
-    if (!await CallSetupStatus.fullScreen()) {
+    try {
+      final problems = await PhoneSetup.problems();
+      if (!await PhoneSetup.shouldOffer(problems)) return;
+      if (!mounted || busy()) return;
+      await PhoneSetup.markOffered(problems);
       if (!mounted) return;
-      final go = await showDialog<bool>(
-        context: context,
-        builder: (context) => AlertDialog(
-          icon: const Icon(Icons.phone_in_talk_outlined),
-          title: const Text('Звонки на весь экран'),
-          content: const Text(
-            'Чтобы входящий звонок будил телефон, включите на следующем '
-            'экране переключатель для «АлХиТех Чат» и вернитесь назад.',
-          ),
-          actions: [
-            TextButton(
-              onPressed: () => Navigator.of(context).pop(false),
-              child: const Text('Позже'),
-            ),
-            FilledButton(
-              onPressed: () => Navigator.of(context).pop(true),
-              child: const Text('Включить'),
-            ),
-          ],
-        ),
-      );
-      if (go == true) await FlutterCallkitIncoming.requestFullIntentPermission();
-    }
-
-    // 3. Работа в фоне: системное окно «Разрешить работу в фоне?».
-    if (!await AndroidSystem.isIgnoringBatteryOptimizations()) {
-      await AndroidSystem.requestIgnoreBatteryOptimizations();
-    }
-  }
-
-  /// АлХиТех: просим разрешить магазину работать в фоне. Магазин открывают
-  /// редко, а чат — каждый день, поэтому спрашивает чат. Не больше двух раз.
-  Future<void> _maybeAskStoreBackground() async {
-    if (!PlatformInfos.isAndroid || !mounted) return;
-    final store = Matrix.of(context).store;
-    const askedKey = 'ru.alchetech.store_background_asked';
-    const askedAtKey = 'ru.alchetech.store_background_asked_at';
-    final asked = store.getInt(askedKey) ?? 0;
-    final askedAt = store.getInt(askedAtKey) ?? 0;
-    final now = DateTime.now().millisecondsSinceEpoch ~/ 1000;
-    if (asked >= 2 || now - askedAt < 7 * 24 * 3600) return;
-    // null — магазин не установлен, true — уже разрешено.
-    final state = await AndroidSystem.fullState();
-    if (state['storeBackground'] != false) return;
-    if (!mounted || Matrix.of(context).activeCallRoomId.value != null) return;
-    await store.setInt(askedKey, asked + 1);
-    await store.setInt(askedAtKey, now);
-    if (!mounted) return;
-    final ok = await showDialog<bool>(
-      context: context,
-      builder: (context) => AlertDialog(
-        icon: const Icon(Icons.system_update_outlined),
-        title: const Text('Чтобы чат обновлялся сам'),
-        content: const Text(
-          'Разрешите магазину «АлХиТех Приложения» работать в фоне. Тогда '
-          'новые версии будут ставиться сами, когда вы не пользуетесь '
-          'телефоном.',
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.of(context).pop(false),
-            child: const Text('Позже'),
-          ),
-          FilledButton(
-            onPressed: () => Navigator.of(context).pop(true),
-            child: const Text('Разрешить'),
-          ),
-        ],
-      ),
-    );
-    if (ok == true) await AndroidSystem.requestStoreBackground();
-  }
-
-  /// АлХиТех: автозапуск на телефонах, которые закрывают чат в фоне.
-  /// Huawei, Honor и Xiaomi просим сразу, остальных — только если
-  /// уведомления действительно опаздывают. Не чаще раза в неделю и не
-  /// больше трёх раз; повторно — только если опоздания продолжаются.
-  Future<void> _maybeAskAutoStart() async {
-    if (!PlatformInfos.isAndroid || !mounted) return;
-    final store = Matrix.of(context).store;
-    const askedKey = DeviceReport.autoStartAskedKey;
-    const askedAtKey = 'ru.alchetech.autostart_asked_at';
-    final asked = store.getInt(askedKey) ?? 0;
-    final askedAt = store.getInt(askedAtKey) ?? 0;
-    final now = DateTime.now().millisecondsSinceEpoch ~/ 1000;
-    if (asked >= 3 || now - askedAt < 7 * 24 * 3600) return;
-
-    final state = await AndroidSystem.fullState();
-    final guide = AutoStartGuide.forVendor(state['vendor']);
-    if (guide == null) return;
-    if (asked > 0 || !guide.strict) {
-      if (await PushLog.lateCount(sinceSec: askedAt) < 3) return;
-    }
-    // Не поверх звонка.
-    if (!mounted || Matrix.of(context).activeCallRoomId.value != null) return;
-    await store.setInt(askedKey, asked + 1);
-    await store.setInt(askedAtKey, now);
-    if (!mounted) return;
-    final go = await showDialog<bool>(
-      context: context,
-      builder: (context) => AlertDialog(
-        icon: const Icon(Icons.notifications_active_outlined),
-        title: Text(guide.title),
-        content: Text(guide.text),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.of(context).pop(false),
-            child: const Text('Позже'),
-          ),
-          FilledButton(
-            onPressed: () => Navigator.of(context).pop(true),
-            child: const Text('Открыть настройки'),
-          ),
-        ],
-      ),
-    );
-    if (go != true) return;
-    await AndroidSystem.openAutoStart();
-    // Xiaomi: второй экран разрешений ждёт на странице «Звонки».
-    if (guide.extraButton != null && mounted) {
-      context.go('/rooms/settings/calls');
+      await showPhoneSetup(context, Matrix.of(context).client, problems);
+    } catch (e, s) {
+      Logs().w('Phone setup check failed', e, s);
     }
   }
 
@@ -652,9 +528,7 @@ class ChatListController extends State<ChatList>
           context,
         ).store.getString(_serverStoreNamespace);
         Matrix.of(context).backgroundPush?.setupPush(context);
-        _maybeAskCallSetup()
-            .then((_) => _maybeAskAutoStart())
-            .then((_) => _maybeAskStoreBackground());
+        _maybeSetupPhone();
         // АлХиТех: окна FluffyChat про новую версию и пожертвования отключены,
         // обновления проверяет AppUpdateChecker.
       }
