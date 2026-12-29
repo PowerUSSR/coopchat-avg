@@ -59,7 +59,19 @@ class CallViewModel extends ValueNotifier<CallViewModelState> {
   lk.BaseKeyProvider? _keyProvider;
 
   CallViewModel({required this.room}) : super(CallViewModelState()) {
+    _current = this;
     _init();
+  }
+
+  /// Звонок, который идёт сейчас.
+  static CallViewModel? _current;
+
+  /// Завершить идущий звонок, даже если экран погашен или чат свёрнут:
+  /// сбросили кнопкой на руле, гарнитуре или в уведомлении.
+  static Future<void> endActive(String roomId) async {
+    final call = _current;
+    if (call == null || call.room.id != roomId) return;
+    await call._endWithoutScreen();
   }
 
   void setFocusedTrack(String trackId) {
@@ -279,8 +291,7 @@ class CallViewModel extends ValueNotifier<CallViewModelState> {
         Future.delayed(const Duration(milliseconds: 800), () {
           if (value.room == liveKitRoom &&
               liveKitRoom.remoteParticipants.isEmpty) {
-            remoteHungUp = true;
-            notifyListeners();
+            _requestClose();
           }
         });
       }
@@ -456,9 +467,8 @@ class CallViewModel extends ValueNotifier<CallViewModelState> {
       }
       waitForOtherSide = false;
       remoteNoAnswer = true;
-      remoteHungUp = true;
       _log({'res': 'noanswer'});
-      notifyListeners();
+      _requestClose();
     });
   }
 
@@ -529,9 +539,8 @@ class CallViewModel extends ValueNotifier<CallViewModelState> {
     if (_closed || callerLeft) return;
     _aloneTimer?.cancel();
     callerLeft = true;
-    remoteHungUp = true;
     _log({'res': 'callerleft'});
-    notifyListeners();
+    _requestClose();
   }
 
   /// Звонок один на один: личный чат или комната ровно из двух человек.
@@ -681,7 +690,8 @@ class CallViewModel extends ValueNotifier<CallViewModelState> {
           callKitId = params.id;
         }
       }
-      if (playWaitingSound) {
+      // Собеседник мог уже быть в звонке — тогда гудки не нужны.
+      if (playWaitingSound && liveKitRoom.remoteParticipants.isEmpty) {
         waitForOtherSide = true;
         _log({'res': 'calling', 'conn': connectWatch.elapsedMilliseconds});
         _startNoAnswerTimer();
@@ -692,10 +702,9 @@ class CallViewModel extends ValueNotifier<CallViewModelState> {
           if (!waitForOtherSide) return;
           waitForOtherSide = false;
           remoteDeclined = true;
-          remoteHungUp = true;
           _noAnswerTimer?.cancel();
           _log({'res': 'declined'});
-          notifyListeners();
+          _requestClose();
         });
       } else {
         _log({'res': 'answered', 'conn': connectWatch.elapsedMilliseconds});
@@ -747,18 +756,83 @@ class CallViewModel extends ValueNotifier<CallViewModelState> {
   /// Сказать серверу «я положил трубку». Если связь моргнула — ещё раз.
   Future<void> _leaveQuietly() async {
     if (!_joinSent && room.ownMatrixRtcMembership == null) return;
-    for (var attempt = 1; attempt <= 3; attempt++) {
+    try {
+      await room.leaveMatrixRtcCall().timeout(const Duration(seconds: 8));
+      return;
+    } catch (e, s) {
+      Logs().w('Unable to leave the call, will retry', e, s);
+    }
+    // Связь пропала именно сейчас. Экран не задерживаем, а повторяем в фоне:
+    // без этой отметки собеседник до четырёх часов видел бы нас в звонке.
+    _retryLeave(room).ignore();
+  }
+
+  static Future<void> _retryLeave(Room room) async {
+    for (var attempt = 1; attempt <= 10; attempt++) {
+      await Future.delayed(Duration(seconds: attempt * 3));
+      // Уже начали новый звонок в этом чате — его отметку не трогаем.
+      if (_current?.room.id == room.id && _current?._closed == false) return;
       try {
-        await room.leaveMatrixRtcCall().timeout(const Duration(seconds: 6));
+        await room.leaveMatrixRtcCall().timeout(const Duration(seconds: 15));
         return;
       } catch (e, s) {
-        Logs().w('Unable to leave the call, attempt $attempt', e, s);
-        await Future.delayed(const Duration(seconds: 1));
+        Logs().w('Unable to leave the call, retry $attempt', e, s);
       }
     }
   }
 
+  bool _endedWithoutScreen = false;
+
+  /// Разговор окончен не нами. Обычно звонок закрывает экран, но на
+  /// заблокированном телефоне и в свёрнутом чате экран не рисуется, и раньше
+  /// телефон так и оставался «в звонке». Тогда завершаем без него.
+  void _requestClose() {
+    if (_closed) return;
+    remoteHungUp = true;
+    notifyListeners();
+    Future.delayed(const Duration(milliseconds: 1200), _endWithoutScreen);
+  }
+
+  Future<void> _endWithoutScreen() async {
+    if (_closed) return;
+    if (waitForOtherSide && !remoteHungUp) _log({'res': 'cancelled'});
+    _endedWithoutScreen = true;
+    _closed = true;
+    _noAnswerTimer?.cancel();
+    _routeTimer?.cancel();
+    _aloneTimer?.cancel();
+    _slowAnswerTimer?.cancel();
+    _resendCallMemberState?.cancel();
+    _proximityOn = false;
+    AndroidSystem.setProximity(false);
+    _audioPlayer.stop().ignore();
+    room.forgetEndedCall();
+    _left = true;
+    final leaving = _leaveQuietly();
+    final callKitId = this.callKitId;
+    if (callKitId != null) {
+      FlutterCallkitIncoming.endCall(callKitId).ignore();
+    }
+    final liveKitRoom = value.room;
+    if (liveKitRoom != null) {
+      liveKitRoom.removeListener(notifyListeners);
+      liveKitRoom.removeListener(_updateProximity);
+      try {
+        // Микрофон выключаем сразу, не дожидаясь экрана.
+        await liveKitRoom.disconnect().timeout(const Duration(seconds: 8));
+      } catch (e, s) {
+        Logs().w('Unable to disconnect the call', e, s);
+      }
+    }
+    await leaving;
+  }
+
   Future<void> close(BuildContext context) async {
+    if (_endedWithoutScreen) {
+      Matrix.of(context).activeCallRoomId.value = null;
+      return;
+    }
+    room.forgetEndedCall();
     _noAnswerTimer?.cancel();
     // Положили трубку, не дождавшись ответа.
     if (waitForOtherSide) _log({'res': 'cancelled'});
@@ -795,6 +869,8 @@ class CallViewModel extends ValueNotifier<CallViewModelState> {
 
   @override
   void dispose() {
+    if (identical(_current, this)) _current = null;
+    if (!_closed) room.forgetEndedCall();
     _closed = true;
     _routeTimer?.cancel();
     _aloneTimer?.cancel();

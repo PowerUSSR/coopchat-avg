@@ -62,7 +62,25 @@ extension MatrixRtcClientExtension on Client {
       .map(CallKeysEvent.fromToDeviceEvent);
 }
 
+/// АлХиТех: отметки «я в звонке» от звонков, которые для нас уже закончились.
+final Set<String> _endedCallEvents = {};
+
 extension MatrixRtcRoomExtension on Room {
+  /// Мы вышли из звонка один на один. Телефон собеседника мог потерять связь
+  /// и не убрать свою отметку — она висит до четырёх часов, и чат показывал
+  /// бы, что нас ждут в звонке. Эту отметку больше не считаем. Новый звонок —
+  /// новая отметка, на него это не влияет.
+  void forgetEndedCall() {
+    if (!isDirectChat) return;
+    for (final event in states[MatrixRtcCallMember.eventType]?.values ?? const []) {
+      if (event is Event &&
+          event.senderId != client.userID &&
+          event.content.isNotEmpty) {
+        _endedCallEvents.add(event.eventId);
+      }
+    }
+  }
+
   bool get hasActiveMatrixRtcCall => getActiveMatrixRtcMembers().isNotEmpty;
 
   MatrixRtcCallIntent? get activeMatrixRtcCallIntent {
@@ -82,6 +100,7 @@ extension MatrixRtcRoomExtension on Room {
     final activeMemberStates = states.values.where((event) {
       if (event.content.isEmpty) return false;
       if (event is! Event) return false;
+      if (_endedCallEvents.contains(event.eventId)) return false;
       try {
         final validContent = MatrixRtcCallMember.fromJson(
           event.content,

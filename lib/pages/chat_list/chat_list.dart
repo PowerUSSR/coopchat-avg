@@ -14,6 +14,7 @@ import 'package:fluffychat/utils/call_log.dart';
 import 'package:fluffychat/config/app_config.dart';
 import 'package:fluffychat/config/themes.dart';
 import 'package:fluffychat/l10n/l10n.dart';
+import 'package:fluffychat/pages/call/call_view_model.dart';
 import 'package:fluffychat/pages/chat_list/chat_list_view.dart';
 import 'package:fluffychat/utils/friendship.dart';
 import 'package:fluffychat/utils/error_reporter.dart';
@@ -151,6 +152,9 @@ class ChatListController extends State<ChatList>
         final roomId = event.callKitParams.extra?.tryGet<String>('roomId');
         if (roomId != null &&
             Matrix.of(context).activeCallRoomId.value == roomId) {
+          // Сначала сам звонок: при погашенном экране экран звонка
+          // не закроется, пока телефон не разблокируют.
+          CallViewModel.endActive(roomId).ignore();
           Matrix.of(context).activeCallRoomId.value = null;
         }
         break;
