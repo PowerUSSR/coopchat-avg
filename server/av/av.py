@@ -126,9 +126,62 @@ def _safe_name(user):
     return re.sub(r"[^A-Za-z0-9._=-]", "_", user.lstrip("@").split(":")[0])[:64] or "unknown"
 
 
+def _without_chat_names(report):
+    """У каждого чата свой канал уведомлений с именем собеседника или группы.
+    Сборки до 3634 присылали эти имена — убираем: оставляем только количество."""
+    channels = report.get("notificationChannels")
+    if not isinstance(channels, list):
+        return report
+    chats = [c for c in channels if isinstance(c, dict) and str(c.get("id", "")).startswith("!")]
+    if not chats:
+        return report
+    kept = [c for c in channels if c not in chats]
+    kept.append({"id": "chats", "count": len(chats),
+                 "off": sum(1 for c in chats if c.get("importance") == 0)})
+    return dict(report, notificationChannels=kept)
+
+
+def clean_old_reports():
+    """Один раз убрать имена чатов из уже сохранённых отчётов."""
+    try:
+        names = os.listdir(REPORTS)
+    except OSError:
+        return
+    cleaned = 0
+    for name in names:
+        lines = name in ("history.jsonl", "history.jsonl.old")
+        if not (lines or name.endswith(".json")):
+            continue
+        path = os.path.join(REPORTS, name)
+        try:
+            with open(path, encoding="utf-8") as f:
+                text = f.read()
+            if '"id": "!' not in text:
+                continue
+            if lines:
+                out = []
+                for line in text.splitlines():
+                    try:
+                        out.append(json.dumps(_without_chat_names(json.loads(line)),
+                                              ensure_ascii=False))
+                    except ValueError:
+                        continue  # оборванная строка: разобрать и очистить нельзя
+                new = "\n".join(out) + "\n"
+            else:
+                new = json.dumps(_without_chat_names(json.loads(text)), ensure_ascii=False, indent=1)
+            with open(path + ".tmp", "w", encoding="utf-8") as f:
+                f.write(new)
+            os.replace(path + ".tmp", path)
+            cleaned += 1
+        except (OSError, ValueError, AttributeError) as e:
+            log("отчёт не очищен:", name, e)
+    if cleaned:
+        log("имена чатов убраны из файлов отчётов:", cleaned)
+
+
 def save_report(user, report):
     os.makedirs(REPORTS, exist_ok=True)
-    report = dict(report)
+    report = _without_chat_names(dict(report))
     report["user"] = user
     report["received"] = time.strftime("%Y-%m-%d %H:%M:%S")
     report["receivedAt"] = round(time.time(), 1)
@@ -1096,6 +1149,7 @@ if __name__ == "__main__":
         except MatrixError as e:
             sys.exit("Чат ответил ошибкой: %s" % e)
         sys.exit(0)
+    clean_old_reports()
     threading.Thread(target=lead_worker, daemon=True).start()
     log("alchetech-av on port", PORT, "| MalwareBazaar:", bool(MB_AUTH_KEY),
         "| blocklist:", len(load_blocklist()),

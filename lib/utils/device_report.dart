@@ -305,14 +305,24 @@ abstract class DeviceReport {
             >()
             ?.getNotificationChannels() ??
         [];
+    // У каждого чата свой канал уведомлений, и называется он именем
+    // собеседника или группы. Этого в отчёте быть не должно: от каналов
+    // чатов берём только количество и сколько из них выключено.
+    final chats = channels.where((c) => c.id.startsWith('!'));
     return [
       for (final c in channels)
-        {
-          'id': c.id,
-          'name': c.name,
-          'importance': c.importance.value,
-          'sound': c.playSound,
-        },
+        if (!c.id.startsWith('!'))
+          {
+            'id': c.id,
+            'name': c.name,
+            'importance': c.importance.value,
+            'sound': c.playSound,
+          },
+      {
+        'id': 'chats',
+        'count': chats.length,
+        'off': chats.where((c) => c.importance.value == 0).length,
+      },
     ];
   }
 
