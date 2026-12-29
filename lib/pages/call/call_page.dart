@@ -42,6 +42,7 @@ class CallPage extends StatelessWidget {
           viewModel.remoteHungUp = false;
           final declined = viewModel.remoteDeclined;
           final noAnswer = viewModel.remoteNoAnswer;
+          final callerLeft = viewModel.callerLeft;
           WidgetsBinding.instance.addPostFrameCallback((_) {
             if (!context.mounted) return;
             if (declined) {
@@ -52,8 +53,31 @@ class CallPage extends StatelessWidget {
               ScaffoldMessenger.maybeOf(context)?.showSnackBar(
                 const SnackBar(content: Text('Собеседник не отвечает')),
               );
+            } else if (callerLeft) {
+              ScaffoldMessenger.maybeOf(context)?.showSnackBar(
+                const SnackBar(
+                  content: Text('Собеседник уже положил трубку. Перезвоните.'),
+                ),
+              );
             }
             viewModel.close(context);
+          });
+        }
+        // АлХиТех: на медленной связи от ответа до разговора проходит
+        // 10–20 секунд. Говорим об этом, чтобы не сбросили раньше времени.
+        if (viewModel.showSlowAnswer) {
+          viewModel.showSlowAnswer = false;
+          WidgetsBinding.instance.addPostFrameCallback((_) {
+            if (!context.mounted) return;
+            ScaffoldMessenger.maybeOf(context)?.showSnackBar(
+              const SnackBar(
+                duration: Duration(seconds: 8),
+                content: Text(
+                  'Собеседник ответил, но связь медленная. Соединяем, '
+                  'не кладите трубку.',
+                ),
+              ),
+            );
           });
         }
         final liveKitRoom = viewModel.value.room;
@@ -169,7 +193,9 @@ class CallPage extends StatelessWidget {
                     ),
                     if (activeMembers > 0)
                       Text(
-                        viewModel.waitForOtherSide
+                        viewModel.otherSideConnecting
+                            ? 'Ответили, соединяем…'
+                            : viewModel.waitForOtherSide
                             ? L10n.of(context).waitingForParticipant
                             : L10n.of(
                                 context,
@@ -420,17 +446,32 @@ class CallPage extends StatelessWidget {
                 children: [
                   if (localParticipant != null) ...[
                     if (PlatformInfos.isMobile)
-                      IconButton(
-                        tooltip: L10n.of(context).preferSpeaker,
-                        style: viewModel.isSpeakerOn
-                            ? iconButtonStyleActive
-                            : iconButtonStyle,
-                        onPressed: viewModel.toggleSpeaker,
-                        icon: Icon(
-                          viewModel.isSpeakerOn
-                              ? Icons.volume_up
-                              : Icons.volume_up_outlined,
-                        ),
+                      // АлХиТех: подключена машина или гарнитура — кнопка
+                      // показывает, куда идёт звук, и даёт выбрать.
+                      Builder(
+                        builder: (context) {
+                          final bluetooth =
+                              viewModel.audioRoute == CallAudioRoute.bluetooth;
+                          final speaker = viewModel.bluetoothAvailable
+                              ? viewModel.audioRoute == CallAudioRoute.speaker
+                              : viewModel.isSpeakerOn;
+                          return IconButton(
+                            tooltip: viewModel.bluetoothAvailable
+                                ? 'Куда выводить звук'
+                                : L10n.of(context).preferSpeaker,
+                            style: bluetooth || speaker
+                                ? iconButtonStyleActive
+                                : iconButtonStyle,
+                            onPressed: () => viewModel.onAudioButton(context),
+                            icon: Icon(
+                              bluetooth
+                                  ? Icons.bluetooth_audio
+                                  : speaker
+                                  ? Icons.volume_up
+                                  : Icons.volume_up_outlined,
+                            ),
+                          );
+                        },
                       ),
                     IconButton(
                       tooltip: L10n.of(context).toggleMicrophone,

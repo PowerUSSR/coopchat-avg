@@ -305,12 +305,13 @@ def _collect(days):
     return devices
 
 
+_ROUTES = {"phone": "телефон", "speaker": "громкая связь", "bluetooth": "Bluetooth"}
 _RES = {
     "answered": "ответил", "accepted": "принял", "declined": "отклонил",
     "missed": "не взял трубку", "cancelled": "звонящий положил трубку",
     "late": "пришёл поздно", "elsewhere": "ответил на другом устройстве",
     "noanswer": "не ответили", "failed": "ошибка", "ringing": "мелодия оборвалась",
-    "calling": "оборвался вызов",
+    "calling": "оборвался вызов", "callerleft": "звонящий не дождался соединения",
 }
 
 
@@ -496,6 +497,15 @@ def print_stats(days=7):
             n = nets.setdefault(str(c.get("net") or "?"), [0, 0])
             n[0] += 1
             n[1] += c.get("res") == "failed"
+    routes = {}
+    for d in devices.values():
+        for c in d["calls"].values():
+            if c.get("route"):
+                name = _ROUTES.get(c["route"], "?")
+                routes[name] = routes.get(name, 0) + 1
+    if routes:
+        print("Через что говорили: " + ", ".join(
+            "%s — %d" % kv for kv in sorted(routes.items(), key=lambda kv: -kv[1])))
     if nets:
         print("По сети: " + ", ".join("%s — %d (ошибок %d)" % (k, v[0], v[1])
                                       for k, v in sorted(nets.items())))

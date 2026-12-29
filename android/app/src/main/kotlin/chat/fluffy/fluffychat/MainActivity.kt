@@ -128,6 +128,127 @@ class MainActivity : FlutterFragmentActivity() {
         }
     }
 
+    // АлХиТех: Bluetooth для разговора: машина, гарнитура, наушники.
+    // Часы пропускаем: они тоже умеют принимать звук звонка, но говорить
+    // в них никто не собирался. Имя устройства никуда не отправляется.
+    private fun bluetoothDevice(am: android.media.AudioManager): android.media.AudioDeviceInfo? {
+        return callBluetoothDevices(am).firstOrNull { !isWatch(it) }
+    }
+
+    private fun callBluetoothDevices(am: android.media.AudioManager) =
+        (if (Build.VERSION.SDK_INT >= 31) am.availableCommunicationDevices
+        else am.getDevices(android.media.AudioManager.GET_DEVICES_OUTPUTS).toList())
+            .filter { isCallBluetooth(it.type) }
+
+    private fun isWatch(device: android.media.AudioDeviceInfo): Boolean {
+        val name = device.productName?.toString()?.lowercase() ?: ""
+        return watchNames.any { name.contains(it) }
+    }
+
+    private val watchNames = listOf("watch", "часы", "band", "gear s", "gear fit", "amazfit")
+
+    private fun isCallBluetooth(type: Int): Boolean =
+        type == android.media.AudioDeviceInfo.TYPE_BLUETOOTH_SCO ||
+            (Build.VERSION.SDK_INT >= 28 && type == android.media.AudioDeviceInfo.TYPE_HEARING_AID) ||
+            (Build.VERSION.SDK_INT >= 31 && type == android.media.AudioDeviceInfo.TYPE_BLE_HEADSET)
+
+    // Канал Bluetooth, который открыли мы сами (Android 11 и старше, когда
+    // звонка в системной службе нет). После разговора его надо закрыть.
+    private var ownBluetoothChannel = false
+
+    @Suppress("DEPRECATION")
+    private fun closeOwnBluetoothChannel() {
+        if (!ownBluetoothChannel) return
+        ownBluetoothChannel = false
+        try {
+            val am = getSystemService(Context.AUDIO_SERVICE) as android.media.AudioManager
+            am.isBluetoothScoOn = false
+            am.stopBluetoothSco()
+        } catch (_: Exception) {}
+    }
+
+    // Перевести разговор: "bluetooth" или "phone" (динамик у уха либо
+    // проводные наушники, даже если Bluetooth подключён).
+    @Suppress("DEPRECATION")
+    private fun setAudioRoute(callId: String?, route: String): Boolean {
+        val bluetooth = route == "bluetooth"
+        val viaTelecom = try {
+            val call = if (callId == null || Build.VERSION.SDK_INT < Build.VERSION_CODES.O) null
+            else CallkitConnection.find(callId)
+            val mask = call?.callAudioState?.supportedRouteMask ?: 0
+            if (call == null || (bluetooth && (mask and CallAudioState.ROUTE_BLUETOOTH) == 0)) {
+                false
+            } else {
+                call.setAudioRoute(
+                    if (bluetooth) CallAudioState.ROUTE_BLUETOOTH
+                    else CallAudioState.ROUTE_WIRED_OR_EARPIECE
+                )
+                true
+            }
+        } catch (_: Exception) {
+            false
+        }
+        val viaAudio = try {
+            val am = getSystemService(Context.AUDIO_SERVICE) as android.media.AudioManager
+            if (am.mode != android.media.AudioManager.MODE_IN_COMMUNICATION) {
+                am.mode = android.media.AudioManager.MODE_IN_COMMUNICATION
+            }
+            if (Build.VERSION.SDK_INT >= 31) {
+                val device = if (bluetooth) bluetoothDevice(am) else {
+                    val all = am.availableCommunicationDevices
+                    all.firstOrNull {
+                        it.type == android.media.AudioDeviceInfo.TYPE_WIRED_HEADSET ||
+                            it.type == android.media.AudioDeviceInfo.TYPE_WIRED_HEADPHONES ||
+                            it.type == android.media.AudioDeviceInfo.TYPE_USB_HEADSET
+                    } ?: all.firstOrNull {
+                        it.type == android.media.AudioDeviceInfo.TYPE_BUILTIN_EARPIECE
+                    }
+                }
+                device != null && am.setCommunicationDevice(device)
+            } else if (bluetooth) {
+                am.isSpeakerphoneOn = false
+                // Если звонком управляет системная служба, канал открывает она.
+                if (!viaTelecom && bluetoothDevice(am) != null) {
+                    ownBluetoothChannel = true
+                    am.startBluetoothSco()
+                    am.isBluetoothScoOn = true
+                }
+                !viaTelecom && ownBluetoothChannel
+            } else {
+                closeOwnBluetoothChannel()
+                am.isSpeakerphoneOn = false
+                true
+            }
+        } catch (_: Exception) {
+            false
+        }
+        return viaTelecom || viaAudio
+    }
+
+    // Куда идёт звук и подключён ли Bluetooth — для кнопки в звонке.
+    @Suppress("DEPRECATION")
+    private fun audioRoutes(callId: String?): Map<String, Any?> {
+        val am = getSystemService(Context.AUDIO_SERVICE) as android.media.AudioManager
+        val type = if (Build.VERSION.SDK_INT >= 31) am.communicationDevice?.type else null
+        val telecom = telecomRoute(callId)
+        val route = when {
+            type != null && isCallBluetooth(type) -> "bluetooth"
+            type == android.media.AudioDeviceInfo.TYPE_BUILTIN_SPEAKER -> "speaker"
+            type != null -> "phone"
+            telecom == "Bluetooth" -> "bluetooth"
+            telecom == "громкий динамик" -> "speaker"
+            am.isBluetoothScoOn -> "bluetooth"
+            am.isSpeakerphoneOn -> "speaker"
+            else -> "phone"
+        }
+        val bluetooth = callBluetoothDevices(am)
+        return mapOf(
+            "route" to route,
+            "bluetooth" to bluetooth.any { !isWatch(it) },
+            "onlyWatch" to (bluetooth.isNotEmpty() && bluetooth.all { isWatch(it) })
+        )
+    }
+
     // АлХиТех: что сейчас на самом деле со звуком. Нужно, чтобы понять,
     // почему на части телефонов громкая связь не включается.
     private fun audioState(): Map<String, Any?> {
@@ -280,6 +401,7 @@ class MainActivity : FlutterFragmentActivity() {
                                 lockHandler.removeCallbacksAndMessages(null)
                                 setOverLock(false)
                                 setProximity(false)
+                                closeOwnBluetoothChannel()
                             }
                             result.success(null)
                         }
@@ -293,10 +415,18 @@ class MainActivity : FlutterFragmentActivity() {
                         )
                         "setSpeaker" -> {
                             val on = call.argument<Boolean>("on") ?: false
+                            closeOwnBluetoothChannel()
                             val viaTelecom = setTelecomSpeaker(call.argument<String>("callId"), on)
                             val viaAudio = setSpeaker(on)
                             result.success(viaTelecom || viaAudio)
                         }
+                        "setAudioRoute" -> result.success(
+                            setAudioRoute(
+                                call.argument<String>("callId"),
+                                call.argument<String>("route") ?: "phone"
+                            )
+                        )
+                        "audioRoutes" -> result.success(audioRoutes(call.arguments as? String))
                         "overLock" -> result.success(overLockFlag && keyguardLocked())
                         "leaveLockScreen" -> {
                             // Разблокировать телефон: Android покажет ввод пароля.

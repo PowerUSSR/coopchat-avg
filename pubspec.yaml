@@ -146,3 +146,8 @@ flutter_launcher_icons:
 # 2. Always link an (upstream?) issue
 # 3. Explain how and when this can be removed (overrides must be temporarily)
 dependency_overrides:
+  # АлХиТех: в плагине с pub.dev кнопки «ответить» и «сбросить» на руле и
+  # гарнитуре не доходят до чата. Убрать, когда это исправят в самом плагине:
+  # https://github.com/hiennguyen92/flutter_callkit_incoming/issues
+  flutter_callkit_incoming:
+    path: third_party/flutter_callkit_incoming

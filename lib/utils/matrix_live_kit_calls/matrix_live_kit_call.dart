@@ -280,6 +280,12 @@ extension MatrixRtcRoomExtension on Room {
       throw Exception('This server does not support livekit calls!');
     }
 
+    // АлХиТех: пропуск просим сразу, не дожидаясь остальных запросов.
+    // На медленной связи каждый ответ сервера — это секунда и больше.
+    final openIdRequest = Result.capture(
+      client.requestOpenIdToken(client.userID!, {}),
+    );
+
     Logs().d(
       '[Join MatrixRtc Call] (2/5) Set "${MatrixRtcCallMember.eventType}" State event...',
     );
@@ -319,10 +325,7 @@ extension MatrixRtcRoomExtension on Room {
     }
 
     Logs().v('[Join MatrixRtc Call] (3/5) Request OpenId Token...');
-    final openIdCredentials = await client.requestOpenIdToken(
-      client.userID!,
-      {},
-    );
+    final openIdCredentials = await Result.release(openIdRequest);
 
     for (final url in urls) {
       try {

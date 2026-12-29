@@ -96,7 +96,9 @@ class CallViewModel extends ValueNotifier<CallViewModelState> {
     );
   }
 
-  Future<void> _createKeyAndShare() async {
+  /// [waitForShare] false — не ждать, пока ключ уйдёт собеседнику: на
+  /// медленной связи это лишние секунды до начала разговора.
+  Future<void> _createKeyAndShare({bool waitForShare = true}) async {
     final liveKitRoom = value.room;
     if (liveKitRoom == null) return;
 
@@ -170,12 +172,33 @@ class CallViewModel extends ValueNotifier<CallViewModelState> {
     }
 
     _lastSharedParticipants = currentParticipants;
-    await room.shareMatrixRtcCallKey(
-      key: key,
-      index: index,
-      memberId: ownMemberId,
-      deviceKeys: deviceKeys,
-    );
+    final sharing = _shareKey(key, index, ownMemberId, deviceKeys);
+    if (waitForShare) await sharing;
+  }
+
+  /// Отправить ключ разговора собеседнику. Без ключа он нас не услышит,
+  /// поэтому при обрыве связи пробуем ещё раз.
+  Future<void> _shareKey(
+    Uint8List key,
+    int index,
+    String memberId,
+    List<DeviceKeys> deviceKeys,
+  ) async {
+    for (var attempt = 1; attempt <= 4 && !_closed; attempt++) {
+      try {
+        await room.shareMatrixRtcCallKey(
+          key: key,
+          index: index,
+          memberId: memberId,
+          deviceKeys: deviceKeys,
+        );
+        return;
+      } catch (e, s) {
+        Logs().w('Unable to share the call key, attempt $attempt', e, s);
+        if (attempt == 4) DeviceReport.logError('callKey', e);
+        await Future.delayed(Duration(seconds: attempt));
+      }
+    }
   }
 
   Future<void> _init() async {
@@ -229,8 +252,11 @@ class CallViewModel extends ValueNotifier<CallViewModelState> {
         return;
       }
       _loadCallUsers();
+      _sawOtherSide = true;
+      _aloneTimer?.cancel();
       if (waitForOtherSide) {
         waitForOtherSide = false;
+        _slowAnswerTimer?.cancel();
         _noAnswerTimer?.cancel();
         // Через сколько ответили: от нажатия «Позвонить».
         _log({'res': 'answered', 'wait': _callWatch.elapsedMilliseconds});
@@ -240,6 +266,7 @@ class CallViewModel extends ValueNotifier<CallViewModelState> {
           await FlutterCallkitIncoming.setCallConnected(callKitId);
           _applyVideoSpeaker();
         }
+        _watchAudioRoute();
       }
       _playJoinSound();
     });
@@ -435,6 +462,78 @@ class CallViewModel extends ValueNotifier<CallViewModelState> {
     });
   }
 
+  // ---------- Медленная связь: один уже ответил, второй ещё соединяется ----
+
+  /// Мы отвечаем на звонок (а не звоним сами).
+  bool _answering = false;
+
+  /// Собеседник хотя бы раз появился в разговоре.
+  bool _sawOtherSide = false;
+  Timer? _aloneTimer;
+  Timer? _slowAnswerTimer;
+
+  /// Мы ответили, а звонивший за это время уже положил трубку.
+  bool callerLeft = false;
+
+  /// Собеседник снял трубку, но соединение долгое: пора сказать об этом,
+  /// чтобы звонящий не сбросил раньше времени.
+  bool showSlowAnswer = false;
+
+  /// По данным сервера собеседник сейчас в этом звонке.
+  bool get _otherSideInCall => room.getActiveMatrixRtcMembers().any(
+    (member) => member.senderId != room.client.userID,
+  );
+
+  /// Звоним мы, и собеседник уже снял трубку, но разговор ещё не начался.
+  bool get otherSideConnecting => waitForOtherSide && _otherSideInCall;
+
+  void _onOtherSideChanged() {
+    if (_closed) return;
+    if (_answering && !_sawOtherSide && !_otherSideInCall) {
+      _callerHasLeft();
+      return;
+    }
+    if (otherSideConnecting && _slowAnswerTimer == null) {
+      // Гудки больше не нужны: трубку уже сняли.
+      _audioPlayer.stop();
+      _log({'picked': _callWatch.elapsedMilliseconds});
+      _slowAnswerTimer = Timer(const Duration(seconds: 3), () {
+        if (_closed || !otherSideConnecting) return;
+        showSlowAnswer = true;
+        notifyListeners();
+      });
+    }
+  }
+
+  /// Ответили, а в разговоре никого. Раньше так можно было сидеть
+  /// в пустом звонке сколько угодно.
+  void _watchAlone() {
+    if (!_answering || _sawOtherSide || _closed) return;
+    final since = DateTime.now();
+    _aloneTimer?.cancel();
+    _aloneTimer = Timer.periodic(const Duration(seconds: 3), (timer) {
+      if (value.room?.remoteParticipants.isNotEmpty == true) {
+        _sawOtherSide = true;
+      }
+      if (_closed || _sawOtherSide) {
+        timer.cancel();
+        return;
+      }
+      // Звонивший числится в звонке — значит, тоже соединяется, ждём.
+      final waited = DateTime.now().difference(since).inSeconds;
+      if (!_otherSideInCall || waited >= 45) _callerHasLeft();
+    });
+  }
+
+  void _callerHasLeft() {
+    if (_closed || callerLeft) return;
+    _aloneTimer?.cancel();
+    callerLeft = true;
+    remoteHungUp = true;
+    _log({'res': 'callerleft'});
+    notifyListeners();
+  }
+
   /// Звонок один на один: личный чат или комната ровно из двух человек.
   bool get _isOneToOne =>
       room.isDirectChat ||
@@ -467,6 +566,7 @@ class CallViewModel extends ValueNotifier<CallViewModelState> {
       notifyListeners();
       final playWaitingSound =
           !room.hasActiveMatrixRtcCall && room.isDirectChat;
+      _answering = _isOneToOne && _otherSideInCall;
 
       final intent =
           room.getActiveMatrixRtcMembers().firstOrNull?.callIntent ??
@@ -474,7 +574,8 @@ class CallViewModel extends ValueNotifier<CallViewModelState> {
       if (PlatformInfos.isMobile) {
         await lk.AudioManager.instance.setSpeakerOutputPreferred(
           intent == .video,
-          force: intent == .video,
+          // АлХиТех: не принудительно, иначе видеозвонок в машине шёл через
+          // динамик телефона, а не через Bluetooth.
         );
       }
 
@@ -514,8 +615,9 @@ class CallViewModel extends ValueNotifier<CallViewModelState> {
           .listen((_) {
             notifyListeners();
             _createKeyAndShare();
+            _onOtherSideChanged();
           });
-      await _createKeyAndShare();
+      await _createKeyAndShare(waitForShare: false);
 
       final startWithVideo =
           !_answerVoiceOnly &&
@@ -584,6 +686,7 @@ class CallViewModel extends ValueNotifier<CallViewModelState> {
         _log({'res': 'calling', 'conn': connectWatch.elapsedMilliseconds});
         _startNoAnswerTimer();
         _playWaitingSound();
+        _onOtherSideChanged();
         // АлХиТех: собеседник нажал «Отклонить» — завершаем звонок сразу.
         _declineSub ??= CallDecline.onDeclined(room).listen((_) {
           if (!waitForOtherSide) return;
@@ -601,7 +704,10 @@ class CallViewModel extends ValueNotifier<CallViewModelState> {
           await FlutterCallkitIncoming.setCallConnected(callKitId);
           _applyVideoSpeaker();
         }
+        _watchAudioRoute();
         _playJoinSound();
+        if (liveKitRoom.remoteParticipants.isNotEmpty) _sawOtherSide = true;
+        _watchAlone();
       }
 
       notifyListeners();
@@ -657,6 +763,9 @@ class CallViewModel extends ValueNotifier<CallViewModelState> {
     // Положили трубку, не дождавшись ответа.
     if (waitForOtherSide) _log({'res': 'cancelled'});
     _closed = true;
+    _routeTimer?.cancel();
+    _aloneTimer?.cancel();
+    _slowAnswerTimer?.cancel();
     _proximityOn = false;
     AndroidSystem.setProximity(false);
     _playLeaveSound();
@@ -687,6 +796,9 @@ class CallViewModel extends ValueNotifier<CallViewModelState> {
   @override
   void dispose() {
     _closed = true;
+    _routeTimer?.cancel();
+    _aloneTimer?.cancel();
+    _slowAnswerTimer?.cancel();
     _proximityOn = false;
     AndroidSystem.setProximity(false);
     _onCallEncryptionKeysSub?.cancel();
@@ -847,6 +959,165 @@ class CallViewModel extends ValueNotifier<CallViewModelState> {
     notifyListeners();
   }
 
+  // ---------- Bluetooth: машина, гарнитура ----------
+
+  Timer? _routeTimer;
+  CallAudioRoute? _route;
+  bool _selectingRoute = false;
+
+  /// Куда идёт звук на самом деле. null — не Android или разговор не начался.
+  CallAudioRoute? get audioRoute => _route;
+
+  /// Подключена машина или гарнитура: вместо простой кнопки «Динамик»
+  /// показываем выбор из трёх.
+  bool bluetoothAvailable = false;
+
+  /// АлХиТех: разговор начался. Если подключён Bluetooth — говорим через него,
+  /// и дальше следим: сел в машину посреди разговора — переводим на машину.
+  void _watchAudioRoute() {
+    if (!PlatformInfos.isAndroid || _routeTimer != null || _closed) return;
+    var logged = 0;
+    var busy = false;
+    var leftWatch = false;
+    Future<void> check() async {
+      if (busy || _selectingRoute || _closed) return;
+      busy = true;
+      try {
+        final now = await AndroidSystem.audioRoutes(callId: callKitId);
+        if (now == null || _selectingRoute || _closed) return;
+        final appeared = now.bluetooth && !bluetoothAvailable;
+        final gone = !now.bluetooth && bluetoothAvailable;
+        final camera =
+            value.room?.localParticipant?.isCameraEnabled() == true;
+        final changed =
+            now.route != _route || now.bluetooth != bluetoothAvailable;
+        _route = now.route;
+        bluetoothAvailable = now.bluetooth;
+        if (appeared) {
+          if (now.route != CallAudioRoute.bluetooth) {
+            await selectAudioRoute(CallAudioRoute.bluetooth);
+          } else {
+            _speakerOverride = false;
+          }
+        } else if (gone && camera && now.route == CallAudioRoute.phone) {
+          // Вышел из машины посреди видеозвонка: телефон перед глазами,
+          // поэтому громкая связь, а не динамик у уха.
+          await selectAudioRoute(CallAudioRoute.speaker);
+        } else if (now.onlyWatch &&
+            !leftWatch &&
+            now.route == CallAudioRoute.bluetooth) {
+          leftWatch = true;
+          await selectAudioRoute(
+            isSpeakerOn ? CallAudioRoute.speaker : CallAudioRoute.phone,
+          );
+        }
+        if (changed) {
+          _updateProximity();
+          notifyListeners();
+        }
+        // Для технического отчёта: через что шёл разговор. Без имён устройств.
+        logged++;
+        if (logged == 2 || changed) {
+          _log({'route': _route?.name, if (bluetoothAvailable) 'bt': true});
+        }
+      } finally {
+        busy = false;
+      }
+    }
+
+    // Даём системе отметить вызов как активный.
+    Future.delayed(const Duration(milliseconds: 800), check);
+    _routeTimer = Timer.periodic(const Duration(seconds: 3), (_) => check());
+  }
+
+  /// Перевести разговор на телефон, громкую связь или Bluetooth.
+  Future<void> selectAudioRoute(CallAudioRoute route) async {
+    _selectingRoute = true;
+    try {
+      await _applyAudioRoute(route);
+    } finally {
+      _selectingRoute = false;
+    }
+  }
+
+  Future<void> _applyAudioRoute(CallAudioRoute route) async {
+    final speaker = route == CallAudioRoute.speaker;
+    _speakerOverride = speaker;
+    _route = route;
+    notifyListeners();
+    await lk.AudioManager.instance.setSpeakerOutputPreferred(
+      speaker,
+      force: speaker,
+    );
+    Future<bool?> apply() => speaker
+        ? AndroidSystem.setSpeaker(true, callId: callKitId)
+        : AndroidSystem.setAudioRoute(route, callId: callKitId);
+    var applied = await apply();
+    // Соединение с машиной открывается секунду-две. Библиотека звонка может
+    // перехватить звук уже после нас — тогда просим ещё раз.
+    var actual = _route;
+    for (var attempt = 0; attempt < 2; attempt++) {
+      await Future.delayed(const Duration(milliseconds: 1200));
+      if (_closed) return;
+      actual = (await AndroidSystem.audioRoutes(callId: callKitId))?.route;
+      // Пока ждали, выбрали другое.
+      if (_route != route || actual == route) break;
+      if (attempt == 0) applied = await apply();
+    }
+    if (_closed || _route != route) return;
+    if (actual != null && actual != route) {
+      DeviceReport.logError(
+        'audioRoute',
+        'Просили ${route.name}, звук идёт в ${actual.name}',
+      );
+      _route = actual;
+      if (speaker) _speakerOverride = false;
+    }
+    DeviceReport.logAudio({
+      ...await AndroidSystem.audioState(callId: callKitId),
+      'wanted': switch (route) {
+        CallAudioRoute.speaker => 'громкий динамик',
+        CallAudioRoute.bluetooth => 'Bluetooth',
+        CallAudioRoute.phone => 'динамик у уха',
+      },
+      'applied': applied,
+    });
+    _updateProximity();
+    notifyListeners();
+  }
+
+  /// Нажали кнопку звука. Подключён Bluetooth — даём выбрать, иначе просто
+  /// включаем и выключаем громкую связь, как раньше.
+  Future<void> onAudioButton(BuildContext context) async {
+    if (!bluetoothAvailable) return toggleSpeaker();
+    final current = _route;
+    final picked = await showMenu<CallAudioRoute>(
+      context: context,
+      position: context.position,
+      items: [
+        for (final (route, icon, label) in const [
+          (CallAudioRoute.bluetooth, Icons.bluetooth_audio, 'Bluetooth'),
+          (CallAudioRoute.phone, Icons.phone_in_talk_outlined, 'Телефон'),
+          (CallAudioRoute.speaker, Icons.volume_up, 'Громкая связь'),
+        ])
+          PopupMenuItem(
+            value: route,
+            child: Row(
+              mainAxisSize: .min,
+              spacing: 12,
+              children: [
+                Icon(icon),
+                Text(label),
+                if (route == current) const Icon(Icons.check, size: 18),
+              ],
+            ),
+          ),
+      ],
+    );
+    if (picked == null || picked == _route || _closed) return;
+    await selectAudioRoute(picked);
+  }
+
   /// АлХиТех: кнопка «Динамик» как в WhatsApp.
   bool? _speakerOverride;
 
@@ -881,6 +1152,9 @@ class CallViewModel extends ValueNotifier<CallViewModelState> {
       'livekitPrefersSpeaker':
           lk.AudioManager.instance.isSpeakerOutputPreferred,
     });
+    if (PlatformInfos.isAndroid) {
+      _route = on ? CallAudioRoute.speaker : CallAudioRoute.phone;
+    }
     _updateProximity();
     notifyListeners();
   }
@@ -921,7 +1195,13 @@ class CallViewModel extends ValueNotifier<CallViewModelState> {
         liveKitRoom != null &&
         liveKitRoom.connectionState == lk.ConnectionState.connected;
     final camera = liveKitRoom?.localParticipant?.isCameraEnabled() == true;
-    final on = !_closed && connected && !isSpeakerOn && !camera;
+    // Говорят через машину — телефон не у уха, экран гасить незачем.
+    final on =
+        !_closed &&
+        connected &&
+        !isSpeakerOn &&
+        _route != CallAudioRoute.bluetooth &&
+        !camera;
     // Вызывается на каждое изменение в звонке — к системе обращаемся,
     // только когда значение действительно поменялось.
     if (on == _proximityOn) return;

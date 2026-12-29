@@ -6,6 +6,9 @@ import 'package:flutter/widgets.dart';
 import 'package:flutter/services.dart';
 import 'package:matrix/matrix.dart';
 
+/// Куда выводится звук разговора.
+enum CallAudioRoute { phone, speaker, bluetooth }
+
 abstract class AndroidSystem {
   static const _channel = MethodChannel('ru.alchetech/system');
 
@@ -128,6 +131,48 @@ abstract class AndroidSystem {
     } catch (e) {
       Logs().w('setSpeaker failed', e);
       return false;
+    }
+  }
+
+  /// Перевести разговор на Bluetooth (машина, гарнитура) или на сам телефон.
+  /// Для громкой связи — [setSpeaker].
+  static Future<bool> setAudioRoute(CallAudioRoute route, {String? callId}) async {
+    if (!PlatformInfos.isAndroid) return false;
+    try {
+      return await _channel.invokeMethod<bool>('setAudioRoute', {
+            'route': route.name,
+            'callId': callId,
+          }) ??
+          false;
+    } catch (e) {
+      Logs().w('setAudioRoute failed', e);
+      return false;
+    }
+  }
+
+  /// Куда сейчас идёт звук разговора и подключён ли Bluetooth.
+  /// [onlyWatch] — из Bluetooth подключены только часы, говорить через них
+  /// не нужно.
+  static Future<({CallAudioRoute route, bool bluetooth, bool onlyWatch})?>
+  audioRoutes({String? callId}) async {
+    if (!PlatformInfos.isAndroid) return null;
+    try {
+      final map = await _channel.invokeMapMethod<String, Object?>(
+        'audioRoutes',
+        callId,
+      );
+      if (map == null) return null;
+      return (
+        route: CallAudioRoute.values.firstWhere(
+          (r) => r.name == map['route'],
+          orElse: () => CallAudioRoute.phone,
+        ),
+        bluetooth: map['bluetooth'] == true,
+        onlyWatch: map['onlyWatch'] == true,
+      );
+    } catch (e) {
+      Logs().w('audioRoutes failed', e);
+      return null;
     }
   }
 
